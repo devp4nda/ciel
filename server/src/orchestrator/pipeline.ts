@@ -11,14 +11,16 @@ import {
   type StartMissionRequest,
   type SubagentInstance,
 } from '@mao/shared';
-import type { OfficeStore } from '../db/store.js';
+import type { OfficeStore, WriteBatchRecord } from '../db/store.js';
 import type { OfficeEventBus } from '../events/bus.js';
 import type { AgentRuntimeAdapter } from '../runtimes/adapter.js';
 import {
-  applyApprovedChanges,
-  createStagedChange,
-  undoAppliedBackups,
+  executeBatchWrites,
+  prepareBatchBackups,
+  stageProposedEdits,
+  undoAppliedBackupsDetailed,
   validateWorkspaceRoot,
+  type BatchWriteHooks,
 } from '../tools/workspace.js';
 
 const AGENT_STAGES: Array<Exclude<PipelineStageKey, 'approval'>> = [
@@ -52,6 +54,7 @@ export class PipelineOrchestrator {
     private store: OfficeStore,
     private bus: OfficeEventBus,
     private adapters: Record<'codex' | 'mock', AgentRuntimeAdapter>,
+    private writeHooks?: BatchWriteHooks,
   ) {
     this.activeMission = this.store.getLatestMission();
   }
@@ -72,13 +75,14 @@ export class PipelineOrchestrator {
 
     if (runtimeMode === 'codex') {
       if (active.authStatus === 'cooldown') {
+        const untilSuffix = active.cooldownUntil ? ` until ${active.cooldownUntil}` : '';
         throw new Error(
-          `${active.label} is in usage cooldown. Open Active Account [A] to switch to a standby ChatGPT Plus account.`,
+          `${active.label} reached its usage limit${untilSuffix}. Wait for the limit window to reset and resume on ${active.label}.`,
         );
       }
       if (active.authStatus !== 'authenticated') {
         throw new Error(
-          `Active account "${active.label}" is not signed in. Sign in under Active Account [A] or switch to Demo Mode.`,
+          `Active account "${active.label}" is not signed in. Sign in under Accounts [A] or switch to Demo Mode.`,
         );
       }
     }
@@ -272,14 +276,14 @@ export class PipelineOrchestrator {
           },
         });
 
-        // Graceful Pause on Usage Limit -> User can manually switch to a standby account & resume exact stage!
+        // Graceful Pause on Usage Limit -> Save completed stages; user resumes same profile once limit resets!
         if (result.rateLimited) {
           const until = new Date(Date.now() + (result.cooldownMinutes ?? 15) * 60_000).toISOString();
           this.store.updateProfile(activeAccount.id, {
             authStatus: 'cooldown',
             cooldownUntil: until,
             usageWindowPercentLeft: 0,
-            lastError: 'ChatGPT Plus usage window reached. Switch to a standby account to continue.',
+            lastError: 'ChatGPT Plus usage limit reached. Resume this mission on this profile after cooldown resets.',
           });
           this.bus.emitProfiles(this.store.listProfiles(), this.store.getActiveProfile()?.id ?? null);
 
@@ -288,7 +292,7 @@ export class PipelineOrchestrator {
           subagent.state = 'paused';
           mission.status = 'paused_limit';
           mission.currentStage = stageKey;
-          mission.limitNotice = `${activeAccount.label} reached its ChatGPT Plus usage limit during ${meta.label}. Completed stages are saved — switch to a standby account and click Resume.`;
+          mission.limitNotice = `${activeAccount.label} reached its ChatGPT Plus usage limit during ${meta.label}. Completed stages are saved — once ${activeAccount.label}'s limit window resets, click Resume Mission to continue from ${meta.label}.`;
           this.persistAndEmit(mission);
           this.bus.emitFeed('USAGE LIMIT', mission.limitNotice, 'accounts', 'warning');
           return;
@@ -306,7 +310,7 @@ export class PipelineOrchestrator {
 
         if (stageKey === 'code_draft') {
           const proposed = result.proposedEdits ?? [];
-          const staged = proposed.map((edit) => createStagedChange(mission.workspacePath, mission.id, edit));
+          const staged = stageProposedEdits(mission.workspacePath, mission.id, proposed);
           this.store.replaceStagedChanges(mission.id, staged);
           mission.stagedChanges = staged;
         }
@@ -317,50 +321,6 @@ export class PipelineOrchestrator {
 
       const modeMeta = WORKFLOW_MODE_META[mission.resolvedMode];
       const approvalStage = mission.stages.find((s) => s.stageKey === 'approval')!;
-
-      if (modeMeta.autoApplyEdits) {
-        approvalStage.status = 'skipped';
-        approvalStage.completedAt = new Date().toISOString();
-
-        if (mission.stagedChanges.length > 0) {
-          const { appliedIds, backups } = applyApprovedChanges(
-            mission.workspacePath,
-            mission.id,
-            mission.stagedChanges,
-          );
-          this.store.saveFileBackups(mission.id, backups);
-          const appliedSet = new Set(appliedIds);
-          for (const chg of mission.stagedChanges) {
-            if (appliedSet.has(chg.id)) {
-              chg.status = 'applied';
-              this.store.updateStagedChangeStatus(chg.id, 'applied');
-            }
-          }
-          mission.hasUndoBackup = backups.length > 0;
-          approvalStage.output = `Auto-applied ${appliedIds.length} file change(s) directly via Quick Edit (Undo backup saved).`;
-          mission.status = 'completed';
-          this.bus.emitPacket(prevNodeId, 'reception', 'return', `Applied ${appliedIds.length} file(s)`);
-          this.persistAndEmit(mission);
-          this.bus.emitFeed(
-            'QUICK EDIT',
-            `Applied ${appliedIds.length} file(s) directly to local workspace (Undo snapshot saved).`,
-            'dept-engineering',
-            'success',
-          );
-        } else {
-          approvalStage.output = 'Quick Edit finished with no file changes proposed.';
-          mission.status = 'completed';
-          this.bus.emitPacket(prevNodeId, 'reception', 'return', 'No file changes');
-          this.persistAndEmit(mission);
-          this.bus.emitFeed(
-            'QUICK EDIT',
-            'Quick Edit finished with no file changes proposed.',
-            'dept-engineering',
-            'info',
-          );
-        }
-        return;
-      }
 
       if (!modeMeta.requiresApproval) {
         approvalStage.status = 'skipped';
@@ -378,20 +338,20 @@ export class PipelineOrchestrator {
         return;
       }
 
-      // Stage 5: Human Approval Gate (Full 5-Stage workflow)
+      // Stage 5: Diff Review & Human Approval Gate (both Full 5-Stage and Quick Edit)
       approvalStage.status = 'waiting_approval';
       approvalStage.startedAt = new Date().toISOString();
       mission.currentStage = 'approval';
       mission.status = 'waiting_approval';
 
+      const reviewLabel =
+        mission.resolvedMode === 'quick_edit'
+          ? `Quick Edit diff review: ${mission.stagedChanges.length} file(s) staged for per-file approval.`
+          : `Paused for human review: ${mission.stagedChanges.length} staged workspace change(s) ready.`;
+
       this.bus.emitPacket(prevNodeId, 'gate', 'approval', `${mission.stagedChanges.length} staged diffs`);
       this.persistAndEmit(mission);
-      this.bus.emitFeed(
-        'APPROVAL GATE',
-        `Paused for human review: ${mission.stagedChanges.length} staged workspace change(s) ready.`,
-        'gate',
-        'warning',
-      );
+      this.bus.emitFeed('APPROVAL GATE', reviewLabel, 'gate', 'warning');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const cancelled = signal.aborted || /cancelled/i.test(msg);
@@ -412,28 +372,50 @@ export class PipelineOrchestrator {
   }
 
   /**
-   * Switches to the user-selected standby ChatGPT Plus account and resumes
-   * directly from the exact interrupted stage without repeating completed work.
+   * Resumes a usage-limit paused mission on the SAME profile once its cooldown has
+   * expired or auth status is ready, without repeating completed or skipped stages.
    */
-  resumeWithAccount(missionId: string, profileId: string): Mission {
+  resumeAfterLimit(missionId: string): Mission {
     const mission = this.activeMission?.id === missionId ? this.activeMission : this.store.getMission(missionId);
     if (!mission) throw new Error(`Mission not found: ${missionId}`);
     if (mission.status !== 'paused_limit' && mission.status !== 'paused') {
       throw new Error(`Mission cannot resume from status "${mission.status}".`);
     }
 
-    const target = this.store.getProfile(profileId);
-    if (!target) throw new Error(`Account profile not found: ${profileId}`);
-    if (target.authStatus === 'cooldown') {
-      throw new Error(`${target.label} is also in cooldown. Choose another standby account.`);
+    const profileId = mission.activeAccountId ?? this.store.getActiveProfile()?.id;
+    if (!profileId) {
+      throw new Error('No profile is associated with this mission.');
     }
-    if (mission.runtimeMode === 'codex' && target.authStatus !== 'authenticated') {
-      throw new Error(`${target.label} is not signed in. Complete codex login first before resuming.`);
+    let profile = this.store.getProfile(profileId);
+    if (!profile) {
+      throw new Error(`Mission profile not found: ${profileId}`);
     }
 
-    // Atomically switch the single active account
-    this.store.setActiveProfile(profileId);
-    this.bus.emitProfiles(this.store.listProfiles(), profileId);
+    if (profile.authStatus === 'cooldown') {
+      const cooldownUntilMs = profile.cooldownUntil ? Date.parse(profile.cooldownUntil) : 0;
+      if (cooldownUntilMs > Date.now()) {
+        throw new Error(
+          `${profile.label} is still in usage cooldown until ${profile.cooldownUntil}. Wait for the usage window to reset before resuming.`,
+        );
+      }
+      profile =
+        this.store.updateProfile(profile.id, {
+          authStatus: 'authenticated',
+          cooldownUntil: null,
+          usageWindowPercentLeft: 100,
+          lastError: null,
+        }) ?? profile;
+      this.bus.emitProfiles(this.store.listProfiles(), this.store.getActiveProfile()?.id ?? null);
+    }
+
+    if (mission.runtimeMode === 'codex' && profile.authStatus !== 'authenticated') {
+      throw new Error(`${profile.label} is not signed in. Verify sign-in before resuming.`);
+    }
+
+    if (!profile.isActive) {
+      this.store.setActiveProfile(profile.id);
+      this.bus.emitProfiles(this.store.listProfiles(), profile.id);
+    }
 
     const remaining = AGENT_STAGES.filter((key) => {
       const st = mission.stages.find((s) => s.stageKey === key);
@@ -442,13 +424,13 @@ export class PipelineOrchestrator {
 
     this.pauseRequested = false;
     this.abortController = new AbortController();
-    mission.activeAccountId = profileId;
+    mission.activeAccountId = profile.id;
     mission.limitNotice = null;
     mission.status = 'running';
     this.persistAndEmit(mission);
     this.bus.emitFeed(
-      'ACCOUNTS',
-      `Switched to ${target.label} — resuming mission from ${remaining[0] ?? 'approval'}!`,
+      'RESUME',
+      `Resumed ${mission.title} on ${profile.label} from ${remaining[0] ?? 'approval'}.`,
       'accounts',
       'success',
     );
@@ -500,6 +482,13 @@ export class PipelineOrchestrator {
   }
 
   async handleApproval(missionId: string, req: ApprovalDecisionRequest): Promise<Mission> {
+    if (!req || typeof req !== 'object' || Array.isArray(req)) {
+      throw new Error('Malformed approval decision payload.');
+    }
+    if (req.decision !== 'approve' && req.decision !== 'revise') {
+      throw new Error('Invalid approval decision. Expected "approve" or "revise".');
+    }
+
     const mission = this.activeMission?.id === missionId ? this.activeMission : this.store.getMission(missionId);
     if (!mission) throw new Error(`Mission not found: ${missionId}`);
     if (mission.status !== 'waiting_approval') {
@@ -507,6 +496,9 @@ export class PipelineOrchestrator {
     }
 
     if (req.decision === 'revise') {
+      if (req.feedback !== undefined && typeof req.feedback !== 'string') {
+        throw new Error('Revision feedback must be a string.');
+      }
       const feedback = req.feedback?.trim() || 'Please refine the code draft.';
       mission.revisionCount += 1;
       mission.status = 'running';
@@ -523,24 +515,105 @@ export class PipelineOrchestrator {
       return mission;
     }
 
-    const chosenIds = new Set(
-      req.approvedChangeIds && req.approvedChangeIds.length > 0
-        ? req.approvedChangeIds
-        : mission.stagedChanges.map((c) => c.id),
+    // Fail closed on missing, non-array, duplicate, or unknown change IDs
+    if (!Array.isArray(req.approvedChangeIds)) {
+      throw new Error('approvedChangeIds must be provided as an explicit array of staged change IDs.');
+    }
+
+    const pendingById = new Map(
+      mission.stagedChanges.filter((c) => c.status === 'pending').map((c) => [c.id, c]),
     );
-    const toApply = mission.stagedChanges.filter((c) => chosenIds.has(c.id));
-
-    const { appliedIds, backups } = applyApprovedChanges(mission.workspacePath, mission.id, toApply);
-    this.store.saveFileBackups(mission.id, backups);
-
-    const appliedSet = new Set(appliedIds);
-    for (const chg of mission.stagedChanges) {
-      const nextStatus = appliedSet.has(chg.id) ? 'applied' : 'rejected';
-      chg.status = nextStatus;
-      this.store.updateStagedChangeStatus(chg.id, nextStatus);
+    const chosenIds = new Set<string>();
+    for (const id of req.approvedChangeIds) {
+      if (typeof id !== 'string' || !id.trim()) {
+        throw new Error('approvedChangeIds contains an invalid change ID.');
+      }
+      if (chosenIds.has(id)) {
+        throw new Error(`Duplicate change ID in approval selection: ${id}`);
+      }
+      if (!pendingById.has(id)) {
+        throw new Error(`Unknown or non-pending change ID in approval selection: ${id}`);
+      }
+      chosenIds.add(id);
     }
 
     const approvalStage = mission.stages.find((s) => s.stageKey === 'approval')!;
+
+    // Explicit empty selection -> apply ZERO files cleanly without failing open to "approve all"
+    if (chosenIds.size === 0) {
+      for (const chg of mission.stagedChanges) {
+        if (chg.status === 'pending') {
+          chg.status = 'rejected';
+          this.store.updateStagedChangeStatus(chg.id, 'rejected');
+        }
+      }
+      approvalStage.status = 'completed';
+      approvalStage.completedAt = new Date().toISOString();
+      approvalStage.output = 'Approved 0 file(s); no workspace files were modified.';
+      mission.status = 'completed';
+      mission.hasUndoBackup = Boolean(this.store.getLatestRecoverableBatch(mission.id));
+      this.persistAndEmit(mission);
+      this.bus.emitFeed(
+        'APPROVAL GATE',
+        'No changes selected for apply; rejected all staged edits with zero disk writes.',
+        'gate',
+        'info',
+      );
+      return mission;
+    }
+
+    const toApply = mission.stagedChanges.filter((c) => chosenIds.has(c.id));
+    const batchId = `batch-${crypto.randomUUID().slice(0, 8)}`;
+    const backups = prepareBatchBackups(mission.workspacePath, mission.id, batchId, toApply);
+
+    const now = new Date().toISOString();
+    const batch: WriteBatchRecord = {
+      id: batchId,
+      missionId: mission.id,
+      status: 'in_progress',
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // Persist complete batch recovery records BEFORE mutating any workspace file
+    this.store.beginWriteBatch(batch, backups);
+
+    let appliedIds: string[];
+    try {
+      appliedIds = executeBatchWrites(mission.workspacePath, toApply, backups, {
+        ...this.writeHooks,
+        onFileApplied: (backupId, changeId) => {
+          this.store.markBackupAndChangeApplied(backupId, changeId);
+          const chg = mission.stagedChanges.find((c) => c.id === changeId);
+          if (chg) chg.status = 'applied';
+          this.writeHooks?.onFileApplied?.(backupId, changeId);
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.store.finishWriteBatch(batchId, 'partial_failure', msg);
+      mission.hasUndoBackup = true;
+      this.persistAndEmit(mission);
+      this.bus.emitFeed(
+        'APPROVAL GATE',
+        `Write batch partially failed (${msg}). Durable Undo recovery snapshot preserved.`,
+        'gate',
+        'error',
+      );
+      throw err;
+    }
+
+    this.store.finishWriteBatch(batchId, 'applied');
+
+    const appliedSet = new Set(appliedIds);
+    for (const chg of mission.stagedChanges) {
+      if (!appliedSet.has(chg.id) && chg.status === 'pending') {
+        chg.status = 'rejected';
+        this.store.updateStagedChangeStatus(chg.id, 'rejected');
+      }
+    }
+
     approvalStage.status = 'completed';
     approvalStage.completedAt = new Date().toISOString();
     approvalStage.output = `Applied ${appliedIds.length} approved file change(s) to ${mission.workspacePath}.`;
@@ -551,7 +624,7 @@ export class PipelineOrchestrator {
     this.persistAndEmit(mission);
     this.bus.emitFeed(
       'APPROVAL GATE',
-      `Approved & wrote ${appliedIds.length} file(s) to local workspace (Undo snapshot saved).`,
+      `Approved & wrote ${appliedIds.length} file(s) atomically to local workspace (Undo snapshot saved).`,
       'gate',
       'success',
     );
@@ -562,13 +635,18 @@ export class PipelineOrchestrator {
     const mission = this.activeMission?.id === missionId ? this.activeMission : this.store.getMission(missionId);
     if (!mission) throw new Error(`Mission not found: ${missionId}`);
 
-    const backups = this.store.listFileBackups(mission.id);
+    const recoverable = this.store.getLatestRecoverableBatch(mission.id);
+    const backups = recoverable ? recoverable.backups : this.store.listFileBackups(mission.id);
     if (backups.length === 0) {
       throw new Error('No undo backup snapshot available for this mission.');
     }
 
-    const restoredPaths = undoAppliedBackups(mission.workspacePath, backups);
-    this.store.clearFileBackups(mission.id);
+    const { restoredPaths, revertedBackupIds } = undoAppliedBackupsDetailed(mission.workspacePath, backups);
+    if (recoverable) {
+      this.store.markBatchReverted(recoverable.batch.id, revertedBackupIds);
+    } else {
+      this.store.clearFileBackups(mission.id);
+    }
 
     for (const chg of mission.stagedChanges) {
       if (chg.status === 'applied') {
@@ -577,7 +655,7 @@ export class PipelineOrchestrator {
       }
     }
 
-    mission.hasUndoBackup = false;
+    mission.hasUndoBackup = Boolean(this.store.getLatestRecoverableBatch(mission.id));
     this.persistAndEmit(mission);
     this.bus.emitFeed(
       'UNDO',

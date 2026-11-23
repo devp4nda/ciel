@@ -26,11 +26,12 @@ export const WORKFLOW_MODE_META: Record<ResolvedWorkflowMode, WorkflowModeMeta> 
     mode: 'quick_edit',
     label: 'Quick Edit',
     shortLabel: 'Edit',
-    stageCountLabel: '1 stage · direct',
-    description: 'Routes directly to Engineering Bay and auto-applies changes with automatic Undo backup.',
+    stageCountLabel: '1 stage + diff review',
+    description:
+      'Routes directly to Engineering Bay, then opens lightweight per-file diff review before writing to disk.',
     activeStages: ['code_draft'],
-    requiresApproval: false,
-    autoApplyEdits: true,
+    requiresApproval: true,
+    autoApplyEdits: false,
   },
   research_spec: {
     mode: 'research_spec',
@@ -126,12 +127,12 @@ export function classifyPrompt(prompt: string, requestedMode: WorkflowMode = 'au
     );
   }
 
-  // 4. Small, localized edits -> Quick Edit (1 stage, direct auto-apply + Undo backup)
+  // 4. Small, localized edits -> Quick Edit (1 stage + lightweight diff review)
   if (hasEdit && (trimmed.length <= 180 || hasSingleFile)) {
     return makeDecision(
       'auto',
       'quick_edit',
-      'Small localized edit detected — routing directly to Engineering Bay with automatic Undo backup.',
+      'Small localized edit detected — routing directly to Engineering Bay for lightweight diff review.',
     );
   }
 

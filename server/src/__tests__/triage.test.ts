@@ -13,12 +13,12 @@ describe('Ciel smart prompt triage', () => {
     expect(q2.resolvedMode).toBe('quick_ask');
   });
 
-  it('routes small localized edits to quick_edit (1 stage with direct apply + Undo)', () => {
+  it('routes small localized edits to quick_edit (1 stage + lightweight diff review, never auto-applying)', () => {
     const e1 = classifyPrompt('Fix typo in README.md', 'auto');
     expect(e1.resolvedMode).toBe('quick_edit');
     expect(e1.activeStages).toEqual(['code_draft']);
-    expect(e1.requiresApproval).toBe(false);
-    expect(e1.autoApplyEdits).toBe(true);
+    expect(e1.requiresApproval).toBe(true);
+    expect(e1.autoApplyEdits).toBe(false);
 
     const e2 = classifyPrompt('Rename helper to formatTask in utils.ts', 'auto');
     expect(e2.resolvedMode).toBe('quick_edit');
@@ -47,7 +47,7 @@ describe('Ciel smart prompt triage', () => {
     expect(b1.resolvedMode).toBe('full');
     expect(b1.activeStages).toEqual(['reasoning', 'research', 'planning', 'code_draft']);
 
-    const a1 = classifyPrompt('Verify pause on limit and standby switch', 'auto');
+    const a1 = classifyPrompt('Verify pause on limit and resume on same profile', 'auto');
     expect(a1.resolvedMode).toBe('full');
   });
 
@@ -58,7 +58,8 @@ describe('Ciel smart prompt triage', () => {
 
     const forcedEdit = classifyPrompt('Delete temp file', 'quick_edit');
     expect(forcedEdit.resolvedMode).toBe('quick_edit');
-    expect(forcedEdit.autoApplyEdits).toBe(true);
+    expect(forcedEdit.requiresApproval).toBe(true);
+    expect(forcedEdit.autoApplyEdits).toBe(false);
 
     const forcedFull = classifyPrompt('What time is it?', 'full');
     expect(forcedFull.resolvedMode).toBe('full');

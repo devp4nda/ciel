@@ -16,11 +16,25 @@ import type {
 
 export interface FileBackupRecord {
   id: string;
+  batchId: string;
   missionId: string;
   relativePath: string;
   existed: boolean;
   originalContent: string | null;
+  originalSha256: string | null;
+  expectedAfterExisted: boolean;
+  expectedAfterSha256: string | null;
+  applyState: 'pending' | 'applied' | 'reverted';
   createdAt: string;
+}
+
+export interface WriteBatchRecord {
+  id: string;
+  missionId: string;
+  status: 'in_progress' | 'applied' | 'partial_failure' | 'reverted';
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 const COLOR_SLOTS: PodColorSlot[] = ['blue', 'emerald', 'amber'];
@@ -97,7 +111,9 @@ export class OfficeStore {
         mission_id TEXT NOT NULL,
         relative_path TEXT NOT NULL,
         action TEXT NOT NULL,
+        original_existed INTEGER NOT NULL DEFAULT 0,
         original_content TEXT,
+        original_sha256 TEXT,
         proposed_content TEXT,
         unified_diff TEXT NOT NULL,
         rationale TEXT NOT NULL,
@@ -105,12 +121,27 @@ export class OfficeStore {
         FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
       );
 
+      CREATE TABLE IF NOT EXISTS write_batches (
+        id TEXT PRIMARY KEY,
+        mission_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        error TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS file_backups (
         id TEXT PRIMARY KEY,
+        batch_id TEXT NOT NULL DEFAULT '',
         mission_id TEXT NOT NULL,
         relative_path TEXT NOT NULL,
         existed INTEGER NOT NULL,
         original_content TEXT,
+        original_sha256 TEXT,
+        expected_after_existed INTEGER NOT NULL DEFAULT 1,
+        expected_after_sha256 TEXT,
+        apply_state TEXT NOT NULL DEFAULT 'pending',
         created_at TEXT NOT NULL,
         FOREIGN KEY (mission_id) REFERENCES missions(id) ON DELETE CASCADE
       );
@@ -149,6 +180,27 @@ export class OfficeStore {
     }
     if (!this.hasColumn('missions', 'triage_reason')) {
       this.db.exec('ALTER TABLE missions ADD COLUMN triage_reason TEXT');
+    }
+    if (!this.hasColumn('staged_changes', 'original_existed')) {
+      this.db.exec('ALTER TABLE staged_changes ADD COLUMN original_existed INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!this.hasColumn('staged_changes', 'original_sha256')) {
+      this.db.exec('ALTER TABLE staged_changes ADD COLUMN original_sha256 TEXT');
+    }
+    if (!this.hasColumn('file_backups', 'batch_id')) {
+      this.db.exec("ALTER TABLE file_backups ADD COLUMN batch_id TEXT NOT NULL DEFAULT ''");
+    }
+    if (!this.hasColumn('file_backups', 'original_sha256')) {
+      this.db.exec('ALTER TABLE file_backups ADD COLUMN original_sha256 TEXT');
+    }
+    if (!this.hasColumn('file_backups', 'expected_after_existed')) {
+      this.db.exec('ALTER TABLE file_backups ADD COLUMN expected_after_existed INTEGER NOT NULL DEFAULT 1');
+    }
+    if (!this.hasColumn('file_backups', 'expected_after_sha256')) {
+      this.db.exec('ALTER TABLE file_backups ADD COLUMN expected_after_sha256 TEXT');
+    }
+    if (!this.hasColumn('file_backups', 'apply_state')) {
+      this.db.exec("ALTER TABLE file_backups ADD COLUMN apply_state TEXT NOT NULL DEFAULT 'pending'");
     }
   }
 
@@ -456,9 +508,9 @@ export class OfficeStore {
     this.db.prepare('DELETE FROM staged_changes WHERE mission_id = ?').run(missionId);
     const stmt = this.db.prepare(`
       INSERT INTO staged_changes (
-        id, mission_id, relative_path, action, original_content,
-        proposed_content, unified_diff, rationale, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        id, mission_id, relative_path, action, original_existed, original_content,
+        original_sha256, proposed_content, unified_diff, rationale, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const c of changes) {
       stmt.run(
@@ -466,7 +518,9 @@ export class OfficeStore {
         missionId,
         c.relativePath,
         c.action,
+        c.originalExisted ? 1 : 0,
         c.originalContent,
+        c.originalSha256,
         c.proposedContent,
         c.unifiedDiff,
         c.rationale,
@@ -488,7 +542,9 @@ export class OfficeStore {
       missionId: String(r.mission_id),
       relativePath: String(r.relative_path),
       action: String(r.action) as StagedFileChange['action'],
+      originalExisted: Number(r.original_existed ?? (r.original_content == null ? 0 : 1)) === 1,
       originalContent: r.original_content == null ? null : String(r.original_content),
+      originalSha256: r.original_sha256 == null ? null : String(r.original_sha256),
       proposedContent: r.proposed_content == null ? null : String(r.proposed_content),
       unifiedDiff: String(r.unified_diff),
       rationale: String(r.rationale),
@@ -496,29 +552,133 @@ export class OfficeStore {
     }));
   }
 
-  saveFileBackups(missionId: string, backups: FileBackupRecord[]): void {
-    this.db.prepare('DELETE FROM file_backups WHERE mission_id = ?').run(missionId);
-    const stmt = this.db.prepare(`
-      INSERT INTO file_backups (id, mission_id, relative_path, existed, original_content, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    for (const b of backups) {
-      stmt.run(b.id, missionId, b.relativePath, b.existed ? 1 : 0, b.originalContent, b.createdAt);
+  beginWriteBatch(batch: WriteBatchRecord, backups: FileBackupRecord[]): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare(`
+          INSERT INTO write_batches (id, mission_id, status, error, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `)
+        .run(batch.id, batch.missionId, batch.status, batch.error, batch.createdAt, batch.updatedAt);
+
+      const stmt = this.db.prepare(`
+        INSERT INTO file_backups (
+          id, batch_id, mission_id, relative_path, existed, original_content,
+          original_sha256, expected_after_existed, expected_after_sha256, apply_state, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      for (const b of backups) {
+        stmt.run(
+          b.id,
+          batch.id,
+          b.missionId,
+          b.relativePath,
+          b.existed ? 1 : 0,
+          b.originalContent,
+          b.originalSha256,
+          b.expectedAfterExisted ? 1 : 0,
+          b.expectedAfterSha256,
+          b.applyState,
+          b.createdAt,
+        );
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
     }
   }
 
-  listFileBackups(missionId: string): FileBackupRecord[] {
-    const rows = this.db
-      .prepare('SELECT * FROM file_backups WHERE mission_id = ? ORDER BY rowid ASC')
-      .all(missionId) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
+  markBackupAndChangeApplied(backupId: string, changeId: string): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.prepare("UPDATE file_backups SET apply_state = 'applied' WHERE id = ?").run(backupId);
+      this.db.prepare("UPDATE staged_changes SET status = 'applied' WHERE id = ?").run(changeId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  finishWriteBatch(batchId: string, status: WriteBatchRecord['status'], error: string | null = null): void {
+    this.db
+      .prepare('UPDATE write_batches SET status = ?, error = ?, updated_at = ? WHERE id = ?')
+      .run(status, error, new Date().toISOString(), batchId);
+  }
+
+  private rowToBackup(r: Record<string, unknown>): FileBackupRecord {
+    return {
       id: String(r.id),
+      batchId: String(r.batch_id ?? ''),
       missionId: String(r.mission_id),
       relativePath: String(r.relative_path),
       existed: Number(r.existed) === 1,
       originalContent: r.original_content == null ? null : String(r.original_content),
+      originalSha256: r.original_sha256 == null ? null : String(r.original_sha256),
+      expectedAfterExisted: Number(r.expected_after_existed ?? 1) === 1,
+      expectedAfterSha256: r.expected_after_sha256 == null ? null : String(r.expected_after_sha256),
+      applyState: String(r.apply_state ?? 'applied') as FileBackupRecord['applyState'],
       createdAt: String(r.created_at),
-    }));
+    };
+  }
+
+  getLatestRecoverableBatch(
+    missionId: string,
+  ): { batch: WriteBatchRecord; backups: FileBackupRecord[] } | null {
+    const row = this.db
+      .prepare(
+        "SELECT * FROM write_batches WHERE mission_id = ? AND status IN ('in_progress', 'applied', 'partial_failure') ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      )
+      .get(missionId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+
+    const batch: WriteBatchRecord = {
+      id: String(row.id),
+      missionId: String(row.mission_id),
+      status: String(row.status) as WriteBatchRecord['status'],
+      error: row.error == null ? null : String(row.error),
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+    const backupRows = this.db
+      .prepare('SELECT * FROM file_backups WHERE batch_id = ? ORDER BY rowid ASC')
+      .all(batch.id) as Array<Record<string, unknown>>;
+    return {
+      batch,
+      backups: backupRows.map((r) => this.rowToBackup(r)),
+    };
+  }
+
+  markBatchReverted(batchId: string, revertedBackupIds: string[]): void {
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db
+        .prepare("UPDATE write_batches SET status = 'reverted', updated_at = ? WHERE id = ?")
+        .run(now, batchId);
+      const stmt = this.db.prepare("UPDATE file_backups SET apply_state = 'reverted' WHERE id = ?");
+      for (const id of revertedBackupIds) {
+        stmt.run(id);
+      }
+      this.db
+        .prepare("UPDATE file_backups SET apply_state = 'reverted' WHERE batch_id = ? AND apply_state = 'pending'")
+        .run(batchId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  listFileBackups(missionId: string): FileBackupRecord[] {
+    const latest = this.getLatestRecoverableBatch(missionId);
+    if (latest) return latest.backups;
+    const rows = this.db
+      .prepare('SELECT * FROM file_backups WHERE mission_id = ? ORDER BY rowid ASC')
+      .all(missionId) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.rowToBackup(r));
   }
 
   clearFileBackups(missionId: string): void {
@@ -548,7 +708,7 @@ export class OfficeStore {
       stages: JSON.parse(String(row.stages_json)) as StageRun[],
       subagents: JSON.parse(String(row.subagents_json)) as SubagentInstance[],
       stagedChanges: this.listStagedChanges(String(row.id)),
-      hasUndoBackup: Number(row.has_undo_backup) === 1,
+      hasUndoBackup: Number(row.has_undo_backup) === 1 || Boolean(this.getLatestRecoverableBatch(String(row.id))),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };

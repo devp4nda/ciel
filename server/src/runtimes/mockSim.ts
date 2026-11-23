@@ -150,10 +150,10 @@ export class MockSimulationAdapter implements AgentRuntimeAdapter {
       const relPath = `office-deliverables/${slug}-quick-edit.ts`;
       const output = await this.streamLines(
         [
-          `### Quick Edit · Direct Patch (${ctx.profile.label})`,
+          `### Quick Edit · Diff Review Ready (${ctx.profile.label})`,
           `- **Target**: ${shortGoal}`,
-          `- **Applied File**: \`${relPath}\` (skipped Stages 1–3 & Approval Gate)`,
-          `- **Safety Net**: Automatic pre-apply Undo snapshot captured.`,
+          `- **Staged File**: \`${relPath}\` (skipped Stages 1–3; staged for per-file diff review)`,
+          `- **Safety Net**: Zero bytes written until you approve; Undo backup recorded on write.`,
         ],
         ctx,
       );
@@ -174,7 +174,7 @@ export class MockSimulationAdapter implements AgentRuntimeAdapter {
             relativePath: relPath,
             action: 'create',
             proposedContent: quickCode,
-            rationale: 'Direct 1-stage Quick Edit deliverable with automatic Undo snapshot.',
+            rationale: '1-stage Quick Edit deliverable staged for lightweight diff review.',
           },
         ],
       };

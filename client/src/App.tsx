@@ -32,7 +32,7 @@ import {
   type RuntimeMode,
   type WorkflowMode,
 } from '@mao/shared';
-import { connectOfficeWebSocket, officeApi } from './api/client';
+import { ApiRequestError, connectOfficeWebSocket, officeApi } from './api/client';
 import { AccountSwitcherOverlay } from './components/AccountSwitcherOverlay';
 import { AgentBioOverlay } from './components/AgentBioOverlay';
 import { AgentInspector } from './components/AgentInspector';
@@ -218,6 +218,7 @@ export default function App() {
     const disconnect = connectOfficeWebSocket(
       (event: OfficeEvent) => {
         if (event.type === 'snapshot') {
+          setWorkspacePath((prev) => prev || event.snapshot.defaultWorkspacePath);
           setProfiles(event.snapshot.profiles);
           setActiveMission(event.snapshot.activeMission);
           setCompletedMissionsCount(event.snapshot.completedMissionsCount);
@@ -583,7 +584,7 @@ export default function App() {
             className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border-2 border-amber-700 bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 shadow-xl hover:bg-amber-300 cursor-pointer"
           >
             <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-            Usage Limit Reached — Switch to a Standby Account &amp; Resume
+            Usage Limit Paused — Completed Stages Saved (Open Profile to Resume)
           </button>
         )}
 
@@ -594,16 +595,16 @@ export default function App() {
             className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border-2 border-amber-700 bg-amber-400 px-4 py-2 text-xs font-bold text-slate-950 shadow-xl hover:bg-amber-300 cursor-pointer"
           >
             <ShieldAlert className="h-4 w-4" aria-hidden="true" />
-            Stage 5 Paused at Approval Gate — Review &amp; Approve {activeMission.stagedChanges.length} Staged File(s)
+            {activeMission.resolvedMode === 'quick_edit'
+              ? `Quick Edit Diff Review — Review & Approve ${activeMission.stagedChanges.length} File(s)`
+              : `Stage 5 Paused at Approval Gate — Review & Approve ${activeMission.stagedChanges.length} Staged File(s)`}
           </button>
         )}
 
         {activeMission?.hasUndoBackup && openStation !== 'gate' && (
           <div className="pixel-pill pointer-events-auto flex flex-wrap items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs">
             <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-              {activeMission.resolvedMode === 'quick_edit'
-                ? `Quick Edit applied ${activeMission.stagedChanges.filter((c) => c.status === 'applied').length} file(s) to workspace.`
-                : 'Approved edits written to workspace.'}
+              Approved edits written to workspace ({activeMission.stagedChanges.filter((c) => c.status === 'applied').length} file(s)).
             </span>
             <button
               type="button"
@@ -615,8 +616,19 @@ export default function App() {
             <button
               type="button"
               onClick={async () => {
-                const res = await officeApi.undoMissionApply(activeMission.id);
-                setActiveMission(res.mission);
+                setQuickError(null);
+                try {
+                  const res = await officeApi.undoMissionApply(activeMission.id);
+                  setActiveMission(res.mission);
+                } catch (err) {
+                  if (err instanceof ApiRequestError && err.conflicts?.length) {
+                    setQuickError(
+                      `${err.message} (${err.conflicts.map((c) => c.relativePath).join(', ')})`,
+                    );
+                  } else {
+                    setQuickError(err instanceof Error ? err.message : String(err));
+                  }
+                }
               }}
               className="inline-flex items-center gap-1 rounded-lg bg-amber-500/20 px-2.5 py-0.5 font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-500/30 cursor-pointer"
             >
@@ -745,8 +757,8 @@ export default function App() {
           onActivate={async (id) => {
             await officeApi.activateProfile(id);
           }}
-          onResumeWithAccount={async (missionId, profileId) => {
-            const updated = await officeApi.resumeMissionWithAccount(missionId, profileId);
+          onResumeAfterLimit={async (missionId) => {
+            const updated = await officeApi.resumeMissionAfterLimit(missionId);
             setActiveMission(updated);
           }}
           onLogin={async (id) => {

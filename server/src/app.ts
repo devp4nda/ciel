@@ -8,7 +8,6 @@ import type {
   CreateProfileRequest,
   OfficeEvent,
   PipelineStageKey,
-  ResumeWithAccountRequest,
   StartMissionRequest,
 } from '@mao/shared';
 import { OfficeStore } from './db/store.js';
@@ -16,13 +15,20 @@ import { OfficeEventBus } from './events/bus.js';
 import { PipelineOrchestrator } from './orchestrator/pipeline.js';
 import {
   CodexProfileManager,
-  defaultCommandRunner,
+  createDefaultCommandRunner,
   type CommandRunner,
 } from './profiles/manager.js';
 import type { AgentRuntimeAdapter } from './runtimes/adapter.js';
 import { CodexCliAdapter } from './runtimes/codexCli.js';
+import type { CodexSpawnFn } from './runtimes/codexLauncher.js';
 import { MockSimulationAdapter } from './runtimes/mockSim.js';
-import { listWorkspaceTree, validateWorkspaceRoot } from './tools/workspace.js';
+import { OriginHostPolicy, SessionAuthManager } from './security/auth.js';
+import {
+  listWorkspaceTree,
+  validateWorkspaceRoot,
+  WorkspaceConflictError,
+  type BatchWriteHooks,
+} from './tools/workspace.js';
 
 export interface ServerOptions {
   dbPath: string;
@@ -30,39 +36,139 @@ export interface ServerOptions {
   defaultWorkspacePath: string;
   staticClientDir?: string;
   commandRunner?: CommandRunner;
+  codexExecutable?: string;
+  codexSpawnFn?: CodexSpawnFn;
   mockStepDelayMs?: number;
   adaptersOverride?: Partial<Record<'codex' | 'mock', AgentRuntimeAdapter>>;
+  writeHooks?: BatchWriteHooks;
+  allowedOrigins?: string[];
+  devOriginBootstrap?: boolean;
+  sessionTtlMs?: number;
 }
 
 export interface OfficeAppContext {
   app: FastifyInstance;
   store: OfficeStore;
   bus: OfficeEventBus;
+  auth: SessionAuthManager;
+  policy: OriginHostPolicy;
+  issueSessionToken: () => { token: string; expiresAt: string };
   profileManager: CodexProfileManager;
   orchestrator: PipelineOrchestrator;
   closeAll: () => Promise<void>;
 }
 
-export async function createOfficeServer(options: ServerOptions): Promise<OfficeAppContext> {
-  const store = new OfficeStore({ dbPath: options.dbPath, dataDir: options.dataDir });
-  const runner = options.commandRunner ?? defaultCommandRunner;
+function hasUrlTokenParam(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl, 'http://127.0.0.1');
+    return u.searchParams.has('token') || u.searchParams.has('access_token');
+  } catch {
+    return false;
+  }
+}
 
-  const bus = new OfficeEventBus(store);
-  const profileManager = new CodexProfileManager(store, bus, runner);
-  const orchestrator = new PipelineOrchestrator(store, bus, {
-    codex: options.adaptersOverride?.codex ?? new CodexCliAdapter(),
-    mock: options.adaptersOverride?.mock ?? new MockSimulationAdapter(options.mockStepDelayMs ?? 260),
-  });
+export async function createOfficeServer(options: ServerOptions): Promise<OfficeAppContext> {
+  const defaultWorkspacePath = path.resolve(options.defaultWorkspacePath);
+  const store = new OfficeStore({ dbPath: options.dbPath, dataDir: options.dataDir });
+  const runner = options.commandRunner ?? createDefaultCommandRunner(options.codexExecutable);
+
+  const bus = new OfficeEventBus(store, defaultWorkspacePath);
+  const auth = new SessionAuthManager(options.sessionTtlMs);
+  const policy = new OriginHostPolicy(options.allowedOrigins ?? []);
+
+  const profileManager = new CodexProfileManager(
+    store,
+    bus,
+    runner,
+    options.codexSpawnFn,
+    options.codexExecutable,
+  );
+  const orchestrator = new PipelineOrchestrator(
+    store,
+    bus,
+    {
+      codex:
+        options.adaptersOverride?.codex ??
+        new CodexCliAdapter({
+          codexExecutable: options.codexExecutable,
+          spawnFn: options.codexSpawnFn,
+        }),
+      mock: options.adaptersOverride?.mock ?? new MockSimulationAdapter(options.mockStepDelayMs ?? 260),
+    },
+    options.writeHooks,
+  );
 
   const app = Fastify({ logger: false });
-  await app.register(cors, { origin: true });
+
+  app.addHook('onListen', async () => {
+    const addr = app.server.address();
+    if (addr && typeof addr === 'object') {
+      policy.registerBoundAddress(addr.address, addr.port);
+    }
+  });
+
+  await app.register(cors, {
+    origin: (origin, cb) => {
+      if (!origin) {
+        cb(null, false);
+        return;
+      }
+      cb(null, policy.isOriginAllowed(origin));
+    },
+    methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'X-Ciel-Client'],
+  });
   await app.register(websocket);
 
-  // Health & full snapshot
+  // Strict Host, Origin, and Bearer session authentication across HTTP + WS upgrade
+  app.addHook('onRequest', async (req, reply) => {
+    const rawUrl = req.url ?? '/';
+    if (hasUrlTokenParam(rawUrl)) {
+      return reply.code(401).send({ error: 'Session credentials must not be passed in URL query parameters.' });
+    }
+
+    if (!policy.isHostAllowed(req.headers.host)) {
+      return reply.code(403).send({ error: 'Forbidden Host header.' });
+    }
+
+    if (!policy.isOriginAllowed(req.headers.origin)) {
+      return reply.code(403).send({ error: 'Forbidden Origin header.' });
+    }
+
+    const pathname = rawUrl.split('?')[0] ?? '/';
+
+    // Dev browser session bootstrap ONLY when explicitly enabled for dev origin + custom header
+    if (pathname === '/api/dev/session') {
+      if (
+        !options.devOriginBootstrap ||
+        req.method !== 'POST' ||
+        !policy.hasExplicitAllowedOrigin(req.headers.origin) ||
+        req.headers['x-ciel-client'] !== 'dev-ui'
+      ) {
+        return reply.code(401).send({ error: 'Unauthorized session bootstrap request.' });
+      }
+      return;
+    }
+
+    if (pathname.startsWith('/api/')) {
+      const bearer = auth.extractBearerToken(req.headers.authorization);
+      if (!auth.verifyToken(bearer)) {
+        return reply.code(401).send({ error: 'Unauthorized: valid session token required.' });
+      }
+    }
+  });
+
+  if (options.devOriginBootstrap) {
+    app.post('/api/dev/session', async () => auth.issueToken());
+  }
+
+  app.post('/api/session/refresh', async () => auth.issueToken());
+
+  // Authenticated Health & full snapshot
   app.get('/api/health', async () => ({
     ok: true,
     name: 'Ciel',
-    defaultWorkspacePath: path.resolve(options.defaultWorkspacePath),
+    defaultWorkspacePath,
   }));
 
   app.get('/api/snapshot', async () => bus.buildSnapshot(orchestrator.getActiveMission()));
@@ -75,13 +181,13 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
 
   app.get('/api/workspace/tree', async (req, reply) => {
     const query = req.query as { workspacePath?: string };
-    const target = query.workspacePath || options.defaultWorkspacePath;
+    const target = query.workspacePath || defaultWorkspacePath;
     const check = validateWorkspaceRoot(target);
     if (!check.ok) return reply.code(400).send(check);
     return { ok: true, resolved: check.resolved, entries: listWorkspaceTree(check.resolved, 60) };
   });
 
-  // Saved ChatGPT Plus Accounts (1 Active + Standby Backups)
+  // Saved ChatGPT Plus Accounts (1 Active + Standby slots)
   app.get('/api/profiles', async () => profileManager.list());
 
   app.post('/api/profiles', async (req, reply) => {
@@ -104,7 +210,8 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
       }>;
       return profileManager.update(id, body);
     } catch (err) {
-      return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
+      const msg = err instanceof Error ? err.message : String(err);
+      return reply.code(/not found/i.test(msg) ? 404 : 400).send({ error: msg });
     }
   });
 
@@ -144,7 +251,7 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
     }
   });
 
-  // Missions & 5-Stage Orchestration
+  // Missions & Smart-Triaged Pipeline Orchestration
   app.get('/api/missions', async () => ({
     missions: store.listRecentMissions(30),
     completedCount: store.countCompletedMissions(),
@@ -190,11 +297,10 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
     }
   });
 
-  app.post('/api/missions/:id/resume-with-account', async (req, reply) => {
+  app.post('/api/missions/:id/resume-after-limit', async (req, reply) => {
     const { id } = req.params as { id: string };
     try {
-      const body = req.body as ResumeWithAccountRequest;
-      return orchestrator.resumeWithAccount(id, body.profileId);
+      return orchestrator.resumeAfterLimit(id);
     } catch (err) {
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -205,6 +311,9 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
     try {
       return await orchestrator.handleApproval(id, req.body as ApprovalDecisionRequest);
     } catch (err) {
+      if (err instanceof WorkspaceConflictError) {
+        return reply.code(409).send({ error: err.message, conflicts: err.conflicts });
+      }
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
   });
@@ -214,29 +323,85 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
     try {
       return orchestrator.undoLastApply(id);
     } catch (err) {
+      if (err instanceof WorkspaceConflictError) {
+        return reply.code(409).send({ error: err.message, conflicts: err.conflicts });
+      }
       return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
-  // Real-time WebSocket stream
-  app.get('/ws', { websocket: true }, (socket) => {
-    const initial: OfficeEvent = {
-      type: 'snapshot',
-      snapshot: bus.buildSnapshot(orchestrator.getActiveMission()),
-    };
-    socket.send(JSON.stringify(initial));
+  // Real-time WebSocket stream with strict Origin/Host check + first-frame token auth
+  app.get('/ws', { websocket: true }, (socket, req) => {
+    if (
+      hasUrlTokenParam(req.url ?? '') ||
+      !policy.isHostAllowed(req.headers.host) ||
+      !policy.isOriginAllowed(req.headers.origin)
+    ) {
+      socket.close(1008, 'Forbidden WebSocket origin or credentials in URL');
+      return;
+    }
 
-    const unsubscribe = bus.subscribe((event) => {
-      if (socket.readyState === socket.OPEN) {
-        socket.send(JSON.stringify(event));
+    let authenticated = false;
+    let unsubscribe: (() => void) | null = null;
+
+    const authTimer = setTimeout(() => {
+      if (!authenticated) {
+        socket.close(1008, 'Authentication timeout');
+      }
+    }, 3000);
+
+    const cleanup = () => {
+      clearTimeout(authTimer);
+      if (unsubscribe) {
+        unsubscribe();
+        unsubscribe = null;
+      }
+    };
+
+    socket.on('message', (raw: Buffer | ArrayBuffer | Buffer[]) => {
+      let msg: { type?: unknown; token?: unknown };
+      try {
+        msg = JSON.parse(raw.toString()) as { type?: unknown; token?: unknown };
+      } catch {
+        socket.close(1008, 'Malformed WebSocket message');
+        return;
+      }
+
+      if (!authenticated) {
+        if (msg.type !== 'auth' || typeof msg.token !== 'string' || !auth.verifyToken(msg.token)) {
+          socket.close(1008, 'Unauthorized WebSocket session');
+          return;
+        }
+        authenticated = true;
+        clearTimeout(authTimer);
+
+        socket.send(JSON.stringify({ type: 'auth.ok', expiresAt: new Date(Date.now() + 60_000).toISOString() } satisfies OfficeEvent));
+        const initial: OfficeEvent = {
+          type: 'snapshot',
+          snapshot: bus.buildSnapshot(orchestrator.getActiveMission()),
+        };
+        socket.send(JSON.stringify(initial));
+
+        unsubscribe = bus.subscribe((event) => {
+          if (authenticated && socket.readyState === socket.OPEN) {
+            socket.send(JSON.stringify(event));
+          }
+        });
+        return;
+      }
+
+      if (msg.type === 'auth.refresh') {
+        if (typeof msg.token !== 'string' || !auth.verifyToken(msg.token)) {
+          socket.close(1008, 'Invalid refreshed WebSocket token');
+        }
       }
     });
 
-    socket.on('close', () => unsubscribe());
-    socket.on('error', () => unsubscribe());
+    socket.on('close', cleanup);
+    socket.on('error', cleanup);
   });
 
-  // Optional built frontend static serving (used by Ciel Electron desktop shell)
+  // Static compiled frontend shell ONLY (zero secrets/data in static HTML/JS/CSS)
   if (options.staticClientDir && fs.existsSync(options.staticClientDir)) {
     const staticRoot = path.resolve(options.staticClientDir);
     const mimeTypes: Record<string, string> = {
@@ -293,5 +458,15 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
     store.close();
   };
 
-  return { app, store, bus, profileManager, orchestrator, closeAll };
+  return {
+    app,
+    store,
+    bus,
+    auth,
+    policy,
+    issueSessionToken: () => auth.issueToken(),
+    profileManager,
+    orchestrator,
+    closeAll,
+  };
 }

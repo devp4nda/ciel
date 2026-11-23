@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { CheckCircle2, FileCode2, RotateCcw, ShieldAlert, Undo2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, FileCode2, RotateCcw, ShieldAlert, Trash2, Undo2, X } from 'lucide-react';
 import type { Mission } from '@mao/shared';
+import { ApiRequestError } from '../api/client';
 
 interface Props {
   mission: Mission | null;
@@ -13,13 +14,22 @@ interface Props {
 export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUndoApply }: Props) {
   const staged = mission?.stagedChanges ?? [];
   const isWaiting = mission?.status === 'waiting_approval';
+  const isQuickEdit = mission?.resolvedMode === 'quick_edit';
 
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set(staged.map((c) => c.id)));
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(
+    () => new Set(staged.filter((c) => c.status === 'pending').map((c) => c.id)),
+  );
   const [activeFileId, setActiveFileId] = useState<string>(staged[0]?.id ?? '');
   const [revisionNote, setRevisionNote] = useState('');
   const [showRevisionInput, setShowRevisionInput] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedIds(new Set(staged.filter((c) => c.status === 'pending').map((c) => c.id)));
+    setActiveFileId(staged[0]?.id ?? '');
+    setError(null);
+  }, [mission?.id, mission?.status, mission?.revisionCount]);
 
   const activeChange = staged.find((c) => c.id === activeFileId) ?? staged[0] ?? null;
 
@@ -32,18 +42,22 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
     });
   };
 
-  const handleApprove = async () => {
-    if (selectedIds.size === 0) {
-      setError('Select at least one staged change to approve, or request a revision.');
-      return;
+  const formatApiError = (err: unknown): string => {
+    if (err instanceof ApiRequestError && err.conflicts && err.conflicts.length > 0) {
+      const details = err.conflicts.map((c) => `${c.relativePath}: ${c.reason}`).join(' | ');
+      return `${err.message} (${details})`;
     }
+    return err instanceof Error ? err.message : String(err);
+  };
+
+  const handleApprove = async (idsToApprove: string[]) => {
     setSubmitting(true);
     setError(null);
     try {
-      await onApprove(Array.from(selectedIds));
+      await onApprove(idsToApprove);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatApiError(err));
     } finally {
       setSubmitting(false);
     }
@@ -51,7 +65,7 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
 
   const handleRevise = async () => {
     if (!revisionNote.trim()) {
-      setError('Enter brief feedback telling Stage 4 Code Drafter what to revise.');
+      setError('Enter brief feedback telling Code Drafter what to revise.');
       return;
     }
     setSubmitting(true);
@@ -60,7 +74,7 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
       await onRevise(revisionNote.trim());
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatApiError(err));
     } finally {
       setSubmitting(false);
     }
@@ -72,7 +86,7 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
     try {
       await onUndoApply();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatApiError(err));
     } finally {
       setSubmitting(false);
     }
@@ -90,11 +104,11 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
           <div>
             <h2 className="text-base font-semibold text-[var(--text-main)] flex items-center gap-2">
               <ShieldAlert className="h-5 w-5 text-amber-500" aria-hidden="true" />
-              Approval Gate Vault · Stage 5 Workspace Writes
+              {isQuickEdit ? 'Quick Edit · Lightweight Diff Review' : 'Approval Gate Vault · Stage 5 Workspace Writes'}
             </h2>
             <p className="mt-0.5 text-xs text-[var(--text-muted)]">
               {mission
-                ? `Target folder: ${mission.workspacePath} · Zero bytes touch disk until you approve. Approved writes save an automatic Undo snapshot.`
+                ? `Target folder: ${mission.workspacePath} · Zero bytes touch disk until you approve checked files. Approved writes save a conflict-checked Undo snapshot.`
                 : 'No active staged diffs yet. Dispatch a mission from Reception to stage code edits for review.'}
             </p>
           </div>
@@ -111,7 +125,7 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
         {staged.length === 0 ? (
           <div className="p-10 text-center space-y-2 text-xs text-[var(--text-muted)]">
             <p className="text-sm font-medium text-[var(--text-main)]">Approval Vault is Clear</p>
-            <p>When Stage 4 Code Drafting proposes local file changes, unified diffs appear here for your approval.</p>
+            <p>When Engineering proposes workspace file edits, unified diffs appear here for your per-file review.</p>
           </div>
         ) : (
           <div className="grid flex-1 grid-cols-1 overflow-hidden md:grid-cols-12">
@@ -131,7 +145,7 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
                         : 'border-[var(--surface-border)] bg-[var(--surface-card)]'
                     }`}
                   >
-                    {isWaiting && (
+                    {isWaiting && chg.status === 'pending' && (
                       <input
                         type="checkbox"
                         checked={checked}
@@ -196,7 +210,7 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
         {showRevisionInput && isWaiting && (
           <div className="border-t border-[var(--surface-border)] bg-[var(--surface-bg)] px-4 py-3 space-y-2">
             <label htmlFor="cielRevisionNote" className="block text-xs font-medium text-[var(--text-main)]">
-              Revision instructions for Stage 4 Code Drafter:
+              Revision instructions for Code Drafter:
             </label>
             <div className="flex gap-2">
               <input
@@ -210,17 +224,17 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
               <button
                 type="button"
                 disabled={submitting}
-                onClick={handleRevise}
+                onClick={() => void handleRevise()}
                 className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
               >
-                {submitting ? 'Sending…' : 'Send Back to Stage 4'}
+                {submitting ? 'Sending…' : 'Send Back to Engineering'}
               </button>
             </div>
           </div>
         )}
 
         {error && (
-          <div role="alert" className="border-t border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-400">
+          <div role="alert" className="border-t border-red-500/30 bg-red-500/10 px-4 py-2 text-xs text-red-500 dark:text-red-400">
             {error}
           </div>
         )}
@@ -228,18 +242,20 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-3 text-xs">
           <span className="text-[var(--text-muted)]">
             {isWaiting
-              ? `Approving will write ${selectedIds.size} file(s) with automatic pre-write Undo backup.`
+              ? selectedIds.size === 0
+                ? '0 file(s) checked: approving 0 writes zero files and closes cleanly.'
+                : `Approving will atomically write ${selectedIds.size} file(s) with pre-write Undo backup.`
               : mission?.hasUndoBackup
-              ? 'Approved writes are on disk. You can safely restore the pre-write backup.'
-              : 'All file writes remain gated by human review.'}
+              ? 'Recovery snapshot stored. Undo checks each file hash to preserve newer user edits.'
+              : 'All file writes require explicit per-file approval.'}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {mission?.hasUndoBackup && (
               <button
                 type="button"
                 disabled={submitting}
-                onClick={handleUndo}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-400 hover:bg-amber-500/25 cursor-pointer"
+                onClick={() => void handleUndo()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
               >
                 <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
                 {submitting ? 'Reverting…' : 'Undo Last Apply'}
@@ -258,8 +274,17 @@ export function ApprovalGateModal({ mission, onClose, onApprove, onRevise, onUnd
                 </button>
                 <button
                   type="button"
+                  disabled={submitting}
+                  onClick={() => void handleApprove([])}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs font-medium text-[var(--text-main)] hover:border-red-500 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Discard All (0)
+                </button>
+                <button
+                  type="button"
                   disabled={submitting || selectedIds.size === 0}
-                  onClick={handleApprove}
+                  onClick={() => void handleApprove(Array.from(selectedIds))}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer"
                 >
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />

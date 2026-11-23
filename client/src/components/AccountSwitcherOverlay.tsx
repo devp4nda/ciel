@@ -17,7 +17,7 @@ interface Props {
   activeMission: Mission | null;
   onClose: () => void;
   onActivate: (id: string) => Promise<void>;
-  onResumeWithAccount: (missionId: string, profileId: string) => Promise<void>;
+  onResumeAfterLimit: (missionId: string) => Promise<void>;
   onLogin: (id: string) => Promise<void>;
   onRefresh: (id: string) => Promise<void>;
   onDisconnect: (id: string) => Promise<void>;
@@ -28,7 +28,7 @@ export function AccountSwitcherOverlay({
   activeMission,
   onClose,
   onActivate,
-  onResumeWithAccount,
+  onResumeAfterLimit,
   onLogin,
   onRefresh,
   onDisconnect,
@@ -54,7 +54,7 @@ export function AccountSwitcherOverlay({
 
   return (
     <aside
-      aria-label="ChatGPT Plus Account Switcher"
+      aria-label="ChatGPT Plus Profiles"
       className="pixel-panel fixed right-4 top-16 bottom-16 z-30 flex w-[calc(100vw-2rem)] max-w-md flex-col rounded-xl overflow-hidden"
     >
       <div className="flex items-start justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3">
@@ -62,17 +62,17 @@ export function AccountSwitcherOverlay({
           <div className="flex items-center gap-2">
             <Users className="h-4 w-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-[var(--text-main)]">
-              ChatGPT Plus Account Switcher
+              ChatGPT Plus Profiles
             </h2>
           </div>
           <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-            One account powers Ciel at a time. Keep backup accounts on standby to switch &amp; resume cleanly on limit.
+            One active profile runs at a time. Switch profiles anytime for new missions, or resume paused work on the same profile once its limit resets.
           </p>
         </div>
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close Account Switcher"
+          aria-label="Close Profiles drawer"
           className="rounded-lg border border-[var(--surface-border)] p-1 text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
         >
           <X className="h-4 w-4" />
@@ -87,11 +87,11 @@ export function AccountSwitcherOverlay({
           >
             <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-300">
               <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              Usage Limit Reached — Mission Paused Safely
+              Usage Limit Reached — Completed Stages Saved
             </div>
             <p className="text-[var(--text-main)] leading-snug">
               {activeMission.limitNotice ||
-                'Completed stages are saved. Choose a standby account below and click Switch & Resume.'}
+                'Completed stages are safely persisted. Wait for the usage window on the same profile to reset, then click Resume Mission.'}
             </p>
           </div>
         )}
@@ -129,11 +129,8 @@ export function AccountSwitcherOverlay({
               ? 'Check Setup'
               : 'Not Signed In';
 
-          const canResumeHere =
-            isLimitPaused &&
-            activeMission &&
-            prof.authStatus !== 'cooldown' &&
-            (activeMission.runtimeMode === 'mock' || prof.authStatus === 'authenticated');
+          const ownsPausedMission =
+            Boolean(isLimitPaused && activeMission && activeMission.activeAccountId === prof.id);
 
           return (
             <div
@@ -156,7 +153,7 @@ export function AccountSwitcherOverlay({
                       </span>
                     ) : (
                       <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
-                        STANDBY
+                        SAVED
                       </span>
                     )}
                     <span className="rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
@@ -195,7 +192,7 @@ export function AccountSwitcherOverlay({
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                {canResumeHere && activeMission ? (
+                {ownsPausedMission && activeMission && (
                   <button
                     type="button"
                     disabled={busy}
@@ -203,7 +200,7 @@ export function AccountSwitcherOverlay({
                       runAction(
                         prof.id,
                         async () => {
-                          await onResumeWithAccount(activeMission.id, prof.id);
+                          await onResumeAfterLimit(activeMission.id);
                           onClose();
                         },
                       )
@@ -211,9 +208,11 @@ export function AccountSwitcherOverlay({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 font-semibold text-white hover:bg-emerald-500 disabled:opacity-60 cursor-pointer"
                   >
                     <Play className="h-3.5 w-3.5" aria-hidden="true" />
-                    Switch &amp; Resume
+                    Resume Mission
                   </button>
-                ) : !prof.isActive ? (
+                )}
+
+                {!prof.isActive && (
                   <button
                     type="button"
                     disabled={busy || prof.authStatus === 'cooldown'}
@@ -221,14 +220,14 @@ export function AccountSwitcherOverlay({
                       runAction(
                         prof.id,
                         () => onActivate(prof.id),
-                        `${prof.label} is now the active studio account.`,
+                        `${prof.label} is now the active studio profile.`,
                       )
                     }
                     className="rounded-lg bg-blue-600 px-2.5 py-1.5 font-medium text-white hover:bg-blue-500 disabled:opacity-50 cursor-pointer"
                   >
                     Set Active
                   </button>
-                ) : null}
+                )}
 
                 {prof.authStatus !== 'authenticated' ? (
                   <button

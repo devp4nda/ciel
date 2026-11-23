@@ -183,7 +183,7 @@ export function WhiteboardOverlay({ mission, profiles, onClose, onOpenGate, onOp
             className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-3 py-2 font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
           >
             <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-            Usage Limit Paused — Switch Account &amp; Resume
+            Usage Limit Paused — Open Profile to Resume Same Account
           </button>
         )}
 
@@ -213,7 +213,7 @@ export function WhiteboardOverlay({ mission, profiles, onClose, onOpenGate, onOp
         {mission?.resolvedMode === 'quick_edit' && mission.stagedChanges.length > 0 && (
           <details className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5">
             <summary className="cursor-pointer font-semibold text-[var(--text-main)]">
-              Auto-Applied File Diffs ({mission.stagedChanges.length})
+              Quick Edit File Diffs ({mission.stagedChanges.length})
             </summary>
             <div className="mt-2 space-y-2">
               {mission.stagedChanges.map((chg) => (

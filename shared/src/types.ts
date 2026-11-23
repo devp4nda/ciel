@@ -143,11 +143,18 @@ export interface StagedFileChange {
   missionId: string;
   relativePath: string;
   action: StagedChangeAction;
+  originalExisted: boolean;
   originalContent: string | null;
+  originalSha256: string | null;
   proposedContent: string | null;
   unifiedDiff: string;
   rationale: string;
   status: StagedChangeStatus;
+}
+
+export interface UndoConflict {
+  relativePath: string;
+  reason: string;
 }
 
 export type MissionStatus =
@@ -204,6 +211,7 @@ export interface FeedEntry {
 }
 
 export interface OfficeSnapshot {
+  defaultWorkspacePath: string;
   profiles: AccountProfile[];
   activeProfileId: string | null;
   activeMission: Mission | null;
@@ -218,6 +226,7 @@ export interface OfficeSnapshot {
 }
 
 export type OfficeEvent =
+  | { type: 'auth.ok'; expiresAt: string }
   | { type: 'snapshot'; snapshot: OfficeSnapshot }
   | { type: 'profiles.updated'; profiles: AccountProfile[]; activeProfileId: string | null }
   | { type: 'mission.updated'; mission: Mission }
@@ -246,8 +255,4 @@ export interface ApprovalDecisionRequest {
   decision: 'approve' | 'revise';
   approvedChangeIds?: string[];
   feedback?: string;
-}
-
-export interface ResumeWithAccountRequest {
-  profileId: string;
 }

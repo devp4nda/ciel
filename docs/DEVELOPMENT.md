@@ -54,10 +54,11 @@ npm run desktop:build # Full build + esbuild bundle + electron-builder Windows e
 
 Tests run in-memory / temporary directories via Vitest (`npm test`):
 
-- `triage.test.ts`: Verifies `classifyPrompt()` routing (`quick_ask`, `quick_edit`, `research_spec`, `full`, and manual overrides).
-- `workspace.test.ts`: Verifies path-traversal guards, unified diff generation, apply writes, and pre-apply Undo restoration.
-- `codexAndProfiles.test.ts`: Verifies strict single-active profile enforcement, `CODEX_HOME` directory isolation, and Codex CLI JSONL/rate-limit parsing.
-- `pipeline.test.ts`: End-to-end orchestration tests covering 5-stage `full` (`Revise -> Approve -> Undo`), `quick_ask`, `quick_edit` auto-apply + Undo, `research_spec`, `/api/missions` archive counters, and `paused_limit` standby switchover without re-running completed or skipped stages.
+- `triage.test.ts`: Verifies `classifyPrompt()` routing (`quick_ask`, `quick_edit` with diff review, `research_spec`, `full`, and manual overrides).
+- `security.test.ts`: Verifies unauthenticated HTTP `401`, disallowed `Host`/`Origin` `403`, URL token rejection, dev bootstrap headers, and WebSocket `1008` / first-frame `auth` handshakes.
+- `workspace.test.ts`: Verifies path-traversal/symlink guards, pre-staging validation (invalid action, duplicates), pre-apply drift conflicts (`409`), atomic replacement, partial-batch restart recovery, and conflict-safe Undo.
+- `codexAndProfiles.test.ts`: Verifies direct no-shell Codex spawning, Windows `.cmd` shim resolution without `cmd.exe`, prompt/feedback delivery via `stdin`, `validateModelName`, `CODEX_HOME` isolation, process errors, and `AbortSignal` cancellation.
+- `pipeline.test.ts`: End-to-end orchestration tests covering 5-stage `full` (`Revise -> Approve -> Undo`), `quick_edit` diff review, empty (`0`-file) and malformed (`400`) approvals, mid-batch failure recovery, `/api/missions`, and same-profile `paused_limit` resume.
 
 ---
 
@@ -70,14 +71,12 @@ Tests run in-memory / temporary directories via Vitest (`npm test`):
    - Copies `client/dist/` into `desktop/dist/client/`.
 2. **`desktop/electron-builder.json`**:
    - Targets Windows `x64` **portable** (`Ciel-${version}-portable.exe`) and **NSIS installer** (`Ciel-Setup-${version}.exe`) inside `desktop/release/` (git-ignored).
-   - Pins `"electronVersion": "35.7.5"` and sets `"npmRebuild": false` (since `node:sqlite` requires zero native C++ compilation).
+   - Pins `"electronVersion": "45.4.1"` and sets `"npmRebuild": false` (since `node:sqlite` requires zero native C++ compilation).
 
 ---
 
-## 6. Continuous Integration
+## 6. Continuous Integration & Packaged E2E
 
-`.github/workflows/ci.yml` runs on pushes and pull requests to `main` (Node 22 on `ubuntu-latest`):
-1. `npm ci`
-2. `npm run build`
-3. `npm run typecheck`
-4. `npm test`
+`.github/workflows/ci.yml` defines two jobs:
+1. **`build-and-test` (`ubuntu-latest`, Node 22):** runs `npm ci`, `npm run build`, `npm run typecheck`, and `npm test`.
+2. **`windows-package-e2e` (`windows-latest`, Node 22):** runs `npm ci`, `npm run build`, `npm run typecheck`, `npm test`, `npm run pack -w desktop`, and `node desktop/scripts/verify-packaged.mjs` (launching packaged `Ciel.exe` against the controlled `desktop/scripts/codex-test-double.mjs` to verify startup, auth/WS rejection, no-shell Codex execution, diff review, approval, and Undo).

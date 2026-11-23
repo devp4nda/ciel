@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { createOfficeServer, type OfficeAppContext } from '@mao/server/app';
 
 app.setName('Ciel');
 
 let mainWindow: BrowserWindow | null = null;
 let serverCtx: OfficeAppContext | null = null;
+let expectedAppOrigin: string | null = null;
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -18,6 +19,22 @@ if (!gotLock) {
       mainWindow.focus();
     }
   });
+}
+
+function assertTrustedIpcSender(event: IpcMainInvokeEvent): void {
+  const frameUrl = event.senderFrame?.url;
+  if (!expectedAppOrigin || !frameUrl) {
+    throw new Error('Unauthorized IPC caller: missing sender origin.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(frameUrl);
+  } catch {
+    throw new Error('Unauthorized IPC caller: invalid URL.');
+  }
+  if (parsed.origin !== expectedAppOrigin) {
+    throw new Error(`Unauthorized IPC caller origin: ${parsed.origin}`);
+  }
 }
 
 function resolvePaths() {
@@ -52,12 +69,25 @@ async function startDesktopApp() {
     dataDir: paths.dataDir,
     defaultWorkspacePath: paths.defaultWorkspacePath,
     staticClientDir: paths.staticClientDir,
+    devOriginBootstrap: false,
+    allowedOrigins: [],
+    codexExecutable: process.env.CIEL_CODEX_PATH || undefined,
   });
 
   const address = await serverCtx.app.listen({ host: '127.0.0.1', port: 0 });
   const appUrl = address.startsWith('http') ? address : `http://127.0.0.1:${address}`;
+  expectedAppOrigin = new URL(appUrl).origin;
 
-  ipcMain.handle('office:pick-workspace-folder', async (_event, defaultPath?: string) => {
+  ipcMain.handle('office:get-session-token', (event) => {
+    assertTrustedIpcSender(event);
+    if (!serverCtx) {
+      throw new Error('Ciel server is not ready.');
+    }
+    return serverCtx.issueSessionToken();
+  });
+
+  ipcMain.handle('office:pick-workspace-folder', async (event, defaultPath?: string) => {
+    assertTrustedIpcSender(event);
     const owner = mainWindow ?? BrowserWindow.getFocusedWindow() ?? undefined;
     const res = await dialog.showOpenDialog(owner as BrowserWindow, {
       title: 'Ciel — Select Local Workspace Folder',
@@ -68,7 +98,8 @@ async function startDesktopApp() {
     return res.filePaths[0];
   });
 
-  ipcMain.handle('office:open-external-url', async (_event, url: string) => {
+  ipcMain.handle('office:open-external-url', async (event, url: string) => {
+    assertTrustedIpcSender(event);
     if (/^https?:\/\//i.test(url)) {
       await shell.openExternal(url);
     }
@@ -79,7 +110,7 @@ async function startDesktopApp() {
     height: 900,
     minWidth: 1024,
     minHeight: 680,
-    title: 'Ciel — Isometric Multi-Agent Office',
+    title: 'Ciel — Multi-Agent Office',
     backgroundColor: '#f2e5c6',
     autoHideMenuBar: true,
     icon: fs.existsSync(paths.iconPath) ? paths.iconPath : undefined,
@@ -96,6 +127,17 @@ async function startDesktopApp() {
       void shell.openExternal(url);
     }
     return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      if (expectedAppOrigin && new URL(targetUrl).origin === expectedAppOrigin) {
+        return;
+      }
+    } catch {
+      // Fall through to deny
+    }
+    event.preventDefault();
   });
 
   await mainWindow.loadURL(appUrl);

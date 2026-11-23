@@ -1,13 +1,17 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import type { AccountProfile, CreateProfileRequest, PipelineStageKey } from '@mao/shared';
 import type { OfficeStore } from '../db/store.js';
 import type { OfficeEventBus } from '../events/bus.js';
-
-const execFileAsync = promisify(execFile);
+import {
+  runCodexCommand,
+  spawnCodexProcess,
+  validateCodexHome,
+  validateModelName,
+  type CodexSpawnFn,
+} from '../runtimes/codexLauncher.js';
 
 export interface CommandRunnerResult {
   ok: boolean;
@@ -21,26 +25,16 @@ export type CommandRunner = (
   env?: NodeJS.ProcessEnv,
 ) => Promise<CommandRunnerResult>;
 
-export const defaultCommandRunner: CommandRunner = async (cmd, args, env) => {
-  try {
-    const isWin = process.platform === 'win32';
-    const executable = isWin && (cmd === 'npm' || cmd === 'codex') ? `${cmd}.cmd` : cmd;
-    const { stdout, stderr } = await execFileAsync(executable, args, {
-      env: env ?? process.env,
-      timeout: 8000,
-      windowsHide: true,
-      shell: isWin && executable.endsWith('.cmd'),
-    });
-    return { ok: true, stdout: stdout.trim(), stderr: stderr.trim() };
-  } catch (err) {
-    const e = err as { stdout?: string; stderr?: string; message?: string };
-    return {
-      ok: false,
-      stdout: (e.stdout ?? '').trim(),
-      stderr: (e.stderr ?? e.message ?? 'Command failed').trim(),
-    };
-  }
-};
+export function createDefaultCommandRunner(codexExecutable?: string): CommandRunner {
+  return async (cmd, args, env) => {
+    if (cmd !== 'codex') {
+      throw new Error(`Refusing unexpected command executable: ${cmd}`);
+    }
+    return runCodexCommand(args, { env, timeoutMs: 8000, codexExecutable });
+  };
+}
+
+export const defaultCommandRunner: CommandRunner = createDefaultCommandRunner();
 
 export class CodexProfileManager {
   private activeLogins = new Map<string, ChildProcess>();
@@ -49,6 +43,8 @@ export class CodexProfileManager {
     private store: OfficeStore,
     private bus: OfficeEventBus,
     private runner: CommandRunner = defaultCommandRunner,
+    private spawnFn: CodexSpawnFn = spawnCodexProcess,
+    private codexExecutable?: string,
   ) {}
 
   list(): AccountProfile[] {
@@ -71,6 +67,7 @@ export class CodexProfileManager {
     if (existing.length >= 3) {
       throw new Error('Ciel supports up to 3 saved ChatGPT Plus account slots.');
     }
+    const model = req.model?.trim() ? validateModelName(req.model) : 'gpt-5.4';
     const id = `plus-${crypto.randomUUID().slice(0, 6)}`;
     const created = this.store.createProfile({
       id,
@@ -78,7 +75,7 @@ export class CodexProfileManager {
       department: req.department?.trim() || 'Standby Backup',
       slotIndex: req.slotIndex,
       assignedStages: req.assignedStages,
-      model: req.model?.trim() || 'gpt-5.4',
+      model,
     });
     const active = this.store.getActiveProfile();
     this.bus.emitProfiles(this.store.listProfiles(), active?.id ?? null);
@@ -90,7 +87,11 @@ export class CodexProfileManager {
     profileId: string,
     patch: Partial<{ label: string; department: string; assignedStages: PipelineStageKey[]; model: string }>,
   ): AccountProfile {
-    const updated = this.store.updateProfile(profileId, patch);
+    const sanitizedPatch = { ...patch };
+    if (sanitizedPatch.model !== undefined) {
+      sanitizedPatch.model = validateModelName(sanitizedPatch.model);
+    }
+    const updated = this.store.updateProfile(profileId, sanitizedPatch);
     if (!updated) throw new Error(`Account profile not found: ${profileId}`);
     const active = this.store.getActiveProfile();
     this.bus.emitProfiles(this.store.listProfiles(), active?.id ?? null);
@@ -101,8 +102,10 @@ export class CodexProfileManager {
     const profile = this.store.getProfile(profileId);
     if (!profile) throw new Error(`Account profile not found: ${profileId}`);
 
-    fs.mkdirSync(profile.codexHomeDir, { recursive: true });
-    const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: profile.codexHomeDir };
+    const profilesRoot = path.join(this.store.dataDir, 'profiles');
+    const codexHome = validateCodexHome(profile.codexHomeDir, profilesRoot);
+    fs.mkdirSync(codexHome, { recursive: true });
+    const env: NodeJS.ProcessEnv = { ...process.env, CODEX_HOME: codexHome };
 
     const res = await this.runner('codex', ['login', 'status'], env);
     const combined = `${res.stdout}\n${res.stderr}`.trim();
@@ -181,22 +184,23 @@ export class CodexProfileManager {
       throw new Error(errMsg);
     }
 
-    fs.mkdirSync(profile.codexHomeDir, { recursive: true });
+    const profilesRoot = path.join(this.store.dataDir, 'profiles');
+    const codexHome = validateCodexHome(profile.codexHomeDir, profilesRoot);
+    fs.mkdirSync(codexHome, { recursive: true });
     this.store.updateProfile(profileId, { authStatus: 'logging_in', lastError: null });
     this.bus.emitProfiles(this.store.listProfiles(), this.store.getActiveProfile()?.id ?? null);
     this.bus.emitFeed(
       profile.label,
-      `Launching official codex login inside isolated profile (${path.basename(profile.codexHomeDir)})…`,
+      `Launching official codex login inside isolated profile (${path.basename(codexHome)})…`,
       'accounts',
       'info',
     );
 
-    const isWin = process.platform === 'win32';
-    const child = spawn(isWin ? 'codex.cmd' : 'codex', ['login'], {
-      env: { ...process.env, CODEX_HOME: profile.codexHomeDir },
+    const child = this.spawnFn(['login'], {
+      env: { ...process.env, CODEX_HOME: codexHome },
       stdio: ['ignore', 'pipe', 'pipe'],
-      shell: isWin,
       windowsHide: false,
+      codexExecutable: this.codexExecutable,
     });
 
     this.activeLogins.set(profileId, child);

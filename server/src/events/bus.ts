@@ -15,7 +15,10 @@ type Listener = (event: OfficeEvent) => void;
 export class OfficeEventBus {
   private listeners = new Set<Listener>();
 
-  constructor(private store: OfficeStore) {}
+  constructor(
+    private store: OfficeStore,
+    private defaultWorkspacePath = '',
+  ) {}
 
   subscribe(fn: Listener): () => void {
     this.listeners.add(fn);
@@ -80,6 +83,7 @@ export class OfficeEventBus {
     const profiles = this.store.listProfiles();
     const active = this.store.getActiveProfile();
     return {
+      defaultWorkspacePath: this.defaultWorkspacePath,
       profiles,
       activeProfileId: active?.id ?? null,
       activeMission: activeMission ?? this.store.getLatestMission(),

@@ -1,7 +1,7 @@
 {
   "appId": "com.ciel.office",
   "productName": "Ciel",
-  "electronVersion": "35.7.5",
+  "electronVersion": "45.4.1",
   "directories": {
     "output": "release"
   },

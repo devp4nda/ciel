@@ -56,7 +56,7 @@ export function MissionComposer({
   const modeChoices: Array<{ id: WorkflowMode; title: string; sub: string }> = [
     { id: 'auto', title: 'Auto (Ciel)', sub: 'Smart triage' },
     { id: 'quick_ask', title: 'Quick Ask', sub: '1 stage · Q&A' },
-    { id: 'quick_edit', title: 'Quick Edit', sub: '1 stage · direct' },
+    { id: 'quick_edit', title: 'Quick Edit', sub: '1 stage + diff' },
     { id: 'research_spec', title: 'Research & Plan', sub: '2 stages · doc' },
     { id: 'full', title: 'Full 5-Stage', sub: 'Approval Gate' },
   ];
@@ -227,10 +227,10 @@ export function MissionComposer({
               </div>
             )}
 
-            {triagePreview.autoApplyEdits && (
+            {triagePreview.resolvedMode === 'quick_edit' && (
               <div className="rounded-lg border border-amber-500/50 bg-amber-500/15 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200">
-                <strong>Direct Auto-Apply:</strong> Quick Edit writes directly to your scoped workspace without pausing
-                at the Approval Gate. An automatic 1-click Undo backup is saved.
+                <strong>Lightweight Diff Review:</strong> Quick Edit routes straight to Engineering Bay, then pauses for
+                per-file diff review before writing cleanly with Undo recovery.
               </div>
             )}
           </div>
