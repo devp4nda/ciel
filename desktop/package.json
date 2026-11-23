@@ -1,0 +1,25 @@
+{
+  "name": "@mao/desktop",
+  "version": "0.1.0",
+  "description": "Ciel — 2.5D Isometric Multi-Agent Orchestrator Office",
+  "author": "Ciel",
+  "private": true,
+  "main": "./dist/main.cjs",
+  "scripts": {
+    "generate-icon": "node scripts/generate-icon.mjs",
+    "bundle": "node scripts/bundle.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "npm run bundle && electron .",
+    "package-only": "electron-builder --win --config electron-builder.json",
+    "pack": "npm run bundle && npm run package-only"
+  },
+  "dependencies": {
+    "@mao/server": "0.1.0",
+    "@mao/shared": "0.1.0"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.12"
+  }
+}

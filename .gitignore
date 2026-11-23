@@ -1,0 +1,14 @@
+node_modules/
+dist/
+release/
+.data/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.local
+coverage/
+*.log
+*.blockmap
+.DS_Store
+Thumbs.db

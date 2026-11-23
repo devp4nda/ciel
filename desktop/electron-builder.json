@@ -1,0 +1,37 @@
+{
+  "appId": "com.ciel.office",
+  "productName": "Ciel",
+  "electronVersion": "35.7.5",
+  "directories": {
+    "output": "release"
+  },
+  "asar": true,
+  "npmRebuild": false,
+  "files": [
+    "dist/**/*",
+    "assets/**/*",
+    "package.json",
+    "!node_modules/**/*"
+  ],
+  "win": {
+    "icon": "assets/icon.ico",
+    "target": [
+      {
+        "target": "portable",
+        "arch": ["x64"]
+      },
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ]
+  },
+  "portable": {
+    "artifactName": "Ciel-${version}-portable.exe"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "artifactName": "Ciel-Setup-${version}.exe"
+  }
+}
