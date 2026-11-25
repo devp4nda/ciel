@@ -28,7 +28,7 @@ export class ProjectManager {
     private store: OfficeStore,
     private bus: OfficeEventBus,
     private orchestrator: PipelineOrchestrator,
-    private adapters: Record<'codex' | 'mock', AgentRuntimeAdapter>,
+    private adapter: AgentRuntimeAdapter,
   ) {}
 
   listProjects(): Project[] {
@@ -157,23 +157,21 @@ export class ProjectManager {
     return { deleted: true, remainingProjects: this.store.listProjects() };
   }
 
-  private resolveActiveAccount(runtimeMode: RuntimeMode): AccountProfile {
+  private resolveActiveAccount(): AccountProfile {
     const active = this.store.getActiveProfile();
     if (!active) {
       throw new Error('No account profile exists. Add a ChatGPT Plus account first.');
     }
-    if (runtimeMode === 'codex') {
-      if (active.authStatus === 'cooldown') {
-        const untilSuffix = active.cooldownUntil ? ` until ${active.cooldownUntil}` : '';
-        throw new Error(
-          `${active.label} reached its usage limit${untilSuffix}. Wait for reset or switch to another active account for new turns.`,
-        );
-      }
-      if (active.authStatus !== 'authenticated') {
-        throw new Error(
-          `Active account "${active.label}" is not signed in. Sign in under Accounts [A] or switch to Demo Mode.`,
-        );
-      }
+    if (active.authStatus === 'cooldown') {
+      const untilSuffix = active.cooldownUntil ? ` until ${active.cooldownUntil}` : '';
+      throw new Error(
+        `${active.label} reached its usage limit${untilSuffix}. Wait for reset or switch to another active account for new turns.`,
+      );
+    }
+    if (active.authStatus !== 'authenticated') {
+      throw new Error(
+        `Active account "${active.label}" is not signed in. Open Accounts [A] and click Sign In with your ChatGPT Plus account.`,
+      );
     }
     return active;
   }
@@ -185,12 +183,16 @@ export class ProjectManager {
     const project = this.store.getProject(projectId);
     if (!project) throw new Error(`Project not found: ${projectId}`);
 
+    if (req.runtimeMode && req.runtimeMode !== 'codex') {
+      throw new Error('Demo mode has been removed. Ciel runs live on ChatGPT Plus (codex).');
+    }
+
     const content = req.content?.trim();
     if (!content) throw new Error('Message content is required.');
 
-    const runtimeMode: RuntimeMode = req.runtimeMode === 'codex' ? 'codex' : 'mock';
+    const runtimeMode: RuntimeMode = 'codex';
     const webSearchEnabled = req.webSearchEnabled ?? true;
-    const activeAccount = this.resolveActiveAccount(runtimeMode);
+    const activeAccount = this.resolveActiveAccount();
 
     if (this.activeLeadTurns.has(projectId)) {
       throw new Error('Ciel is already responding on this project. Wait or click Stop first.');
@@ -297,15 +299,15 @@ export class ProjectManager {
     contextBlock: string;
     controller: AbortController;
   }): Promise<void> {
-    const { project, assistantMessage, profile, runtimeMode, controller } = params;
-    const adapter = this.adapters[runtimeMode];
+    const { project, assistantMessage, profile, controller } = params;
+    const adapter = this.adapter;
 
     this.bus.emitPacket('reception', 'reception', 'delegate', `Ciel Lead (${profile.label})`);
     this.bus.emitFeed('CIEL LEAD', `Answering on "${project.name}" via ${profile.label}…`, 'reception', 'info');
 
     try {
       if (!adapter.runLeadTurn) {
-        throw new Error(`Runtime adapter "${runtimeMode}" does not support direct Lead turns.`);
+        throw new Error('Codex runtime adapter does not support direct Lead turns.');
       }
 
       const res = await adapter.runLeadTurn({

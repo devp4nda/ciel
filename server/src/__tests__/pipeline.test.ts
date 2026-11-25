@@ -6,6 +6,7 @@ import type { Mission } from '@mao/shared';
 import { createOfficeServer, type OfficeAppContext } from '../app.js';
 import type { AgentRuntimeAdapter } from '../runtimes/adapter.js';
 import { atomicWriteFileSync } from '../tools/workspace.js';
+import { FakeCodexAdapter } from './helpers/fakeCodexAdapter.js';
 
 async function waitForStatus(
   ctx: OfficeAppContext,
@@ -37,9 +38,10 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
       dbPath: ':memory:',
       dataDir: tmpData,
       defaultWorkspacePath: tmpWs,
-      mockStepDelayMs: 5,
+      adapterOverride: new FakeCodexAdapter(5),
       commandRunner: async () => ({ ok: false, stdout: '', stderr: 'not installed' }),
     });
+    serverCtx.store.updateProfile('plus-1', { authStatus: 'authenticated' });
     const { token } = serverCtx.issueSessionToken();
     authHeaders = { Authorization: `Bearer ${token}` };
   });
@@ -58,7 +60,7 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
       payload: {
         prompt: 'Build a clean task queue helper',
         workspacePath: tmpWs,
-        runtimeMode: 'mock',
+        runtimeMode: 'codex',
         webSearchEnabled: true,
       },
     });
@@ -182,7 +184,7 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
       payload: {
         prompt: 'Fix typo in README.md',
         workspacePath: tmpWs,
-        runtimeMode: 'mock',
+        runtimeMode: 'codex',
         workflowMode: 'auto',
         webSearchEnabled: false,
       },
@@ -213,7 +215,7 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
       dbPath: ':memory:',
       dataDir: tmpData,
       defaultWorkspacePath: tmpWs,
-      mockStepDelayMs: 5,
+      adapterOverride: new FakeCodexAdapter(5),
       commandRunner: async () => ({ ok: false, stdout: '', stderr: 'not installed' }),
       writeHooks: {
         writeFile: (fullPath, content) => {
@@ -225,6 +227,7 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
         },
       },
     });
+    partialCtx.store.updateProfile('plus-1', { authStatus: 'authenticated' });
 
     try {
       const { token } = partialCtx.issueSessionToken();
@@ -237,7 +240,7 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
         payload: {
           prompt: 'Build a clean task queue helper',
           workspacePath: tmpWs,
-          runtimeMode: 'mock',
+          runtimeMode: 'codex',
           webSearchEnabled: false,
         },
       });
@@ -305,7 +308,7 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
       dbPath: ':memory:',
       dataDir: tmpData,
       defaultWorkspacePath: tmpWs,
-      adaptersOverride: { codex: limitSimAdapter },
+      adapterOverride: limitSimAdapter,
     });
 
     try {
@@ -375,7 +378,8 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
     }
   });
 
-  it('rejects live codex mode cleanly when active account is not signed in', async () => {
+  it('rejects live codex mode cleanly when active account is not signed in and rejects removed mock mode', async () => {
+    serverCtx.store.updateProfile('plus-1', { authStatus: 'unauthenticated' });
     const res = await serverCtx.app.inject({
       method: 'POST',
       url: '/api/missions',
@@ -389,6 +393,20 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
     });
     expect(res.statusCode).toBe(400);
     expect((res.json() as { error: string }).error).toMatch(/not signed in/i);
+
+    const mockRes = await serverCtx.app.inject({
+      method: 'POST',
+      url: '/api/missions',
+      headers: authHeaders,
+      payload: {
+        prompt: 'Test removed demo mode guard',
+        workspacePath: tmpWs,
+        runtimeMode: 'mock',
+        webSearchEnabled: false,
+      },
+    });
+    expect(mockRes.statusCode).toBe(400);
+    expect((mockRes.json() as { error: string }).error).toMatch(/demo mode/i);
   });
 
   it('routes quick_ask to a single Research stage and completes read-only with zero disk writes', async () => {
@@ -399,7 +417,7 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
       payload: {
         prompt: 'How does authentication work in this project?',
         workspacePath: tmpWs,
-        runtimeMode: 'mock',
+        runtimeMode: 'codex',
         workflowMode: 'auto',
         webSearchEnabled: false,
       },
@@ -426,7 +444,7 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
       payload: {
         prompt: 'Fix typo in README.md',
         workspacePath: tmpWs,
-        runtimeMode: 'mock',
+        runtimeMode: 'codex',
         workflowMode: 'auto',
         webSearchEnabled: false,
       },
@@ -480,7 +498,7 @@ describe('pipeline orchestration, strict diff approvals, conflict-safe undo & sa
       payload: {
         prompt: 'Research WebSocket backoff options and write an architecture spec',
         workspacePath: tmpWs,
-        runtimeMode: 'mock',
+        runtimeMode: 'codex',
         workflowMode: 'auto',
         webSearchEnabled: true,
       },

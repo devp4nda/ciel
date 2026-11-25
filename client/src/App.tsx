@@ -33,7 +33,6 @@ import {
   type Project,
   type ProjectDetailResponse,
   type ProjectMessage,
-  type RuntimeMode,
   type WorkflowMode,
 } from '@mao/shared';
 import { ApiRequestError, connectOfficeWebSocket, officeApi } from './api/client';
@@ -105,7 +104,6 @@ export default function App() {
 
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
   const [workspacePath, setWorkspacePath] = useState('');
-  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>('mock');
   const [workflowMode, setWorkflowMode] = useState<WorkflowMode>(() => {
     const saved = localStorage.getItem('ciel-workflow-mode') as WorkflowMode | null;
     if (
@@ -258,10 +256,6 @@ export default function App() {
         setActiveMission(snap.activeMission);
         setCompletedMissionsCount(snap.completedMissionsCount);
         setFeed(snap.feed);
-        const activeProf = snap.profiles.find((p) => p.isActive);
-        if (activeProf?.authStatus === 'authenticated') {
-          setRuntimeMode('codex');
-        }
         setLoading(false);
       } catch (err) {
         if (!mounted) return;
@@ -378,7 +372,7 @@ export default function App() {
       projectId: activeProjectId,
       prompt: prompt.trim(),
       workspacePath: workspacePath.trim(),
-      runtimeMode,
+      runtimeMode: 'codex',
       workflowMode,
       webSearchEnabled,
     });
@@ -500,7 +494,9 @@ export default function App() {
             onClick={() => openRoom(openStation === 'accounts' ? null : 'accounts')}
             title="Switch Active ChatGPT Plus Account [A]"
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
-              activeAccount?.authStatus === 'cooldown' || activeMission?.status === 'paused_limit'
+              activeAccount?.authStatus === 'cooldown' ||
+              activeAccount?.authStatus !== 'authenticated' ||
+              activeMission?.status === 'paused_limit'
                 ? 'border-amber-500 bg-amber-500/20 text-amber-800 dark:text-amber-300'
                 : openStation === 'accounts'
                 ? 'border-blue-500 bg-blue-600 text-white'
@@ -516,7 +512,7 @@ export default function App() {
                 ? 'Limit!'
                 : activeAccount?.authStatus === 'authenticated'
                 ? `${activeAccount.usageWindowPercentLeft}%`
-                : 'Demo'}
+                : 'Sign In'}
             </span>
           </button>
 
@@ -751,11 +747,11 @@ export default function App() {
               : prev,
           );
         }}
-        onSendMessage={async (projId, content, mode, rtMode, search) => {
+        onSendMessage={async (projId, content, mode, search) => {
           const res = await officeApi.sendProjectMessage(projId, {
             content,
             leadMode: mode,
-            runtimeMode: rtMode,
+            runtimeMode: 'codex',
             webSearchEnabled: search,
           });
           if (res.mission) setActiveMission(res.mission);
@@ -781,8 +777,6 @@ export default function App() {
         onValidateWorkspace={(dir) => officeApi.validateWorkspace(dir)}
         activeAccount={activeAccount}
         activeMission={activeMission}
-        runtimeMode={runtimeMode}
-        onRuntimeModeChange={setRuntimeMode}
         webSearchEnabled={webSearchEnabled}
         onWebSearchChange={setWebSearchEnabled}
         onOpenAccounts={() => openRoom('accounts')}
@@ -902,9 +896,9 @@ export default function App() {
             type="button"
             onClick={() => openRoom('reception')}
             className="shrink-0 rounded-lg bg-[var(--surface-muted)] px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--text-main)] hover:opacity-85 cursor-pointer"
-            title="Open Reception Lobby for folder & runtime options"
+            title="Open Reception Lobby for folder & dispatch options"
           >
-            {runtimeMode === 'codex' ? 'Plus' : 'Demo'}
+            Plus
           </button>
           <select
             aria-label="Workflow mode"
@@ -1004,18 +998,18 @@ export default function App() {
 
       {openStation === 'reception' && (
         <MissionComposer
+          activeAccount={activeAccount}
           activeMission={activeMission}
           prompt={prompt}
           onPromptChange={setPrompt}
           workspacePath={workspacePath}
           onWorkspacePathChange={setWorkspacePath}
-          runtimeMode={runtimeMode}
-          onRuntimeModeChange={setRuntimeMode}
           workflowMode={workflowMode}
           onWorkflowModeChange={setWorkflowMode}
           webSearchEnabled={webSearchEnabled}
           onWebSearchChange={setWebSearchEnabled}
           onStartMission={dispatchMission}
+          onOpenAccounts={() => openRoom('accounts')}
           onPause={async () => setActiveMission(await officeApi.pauseMission())}
           onResume={async () => setActiveMission(await officeApi.resumeMission())}
           onCancel={async () => setActiveMission(await officeApi.cancelMission())}

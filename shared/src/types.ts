@@ -1,4 +1,4 @@
-export type RuntimeMode = 'codex' | 'mock';
+export type RuntimeMode = 'codex';
 
 export type WorkflowMode = 'auto' | 'quick_ask' | 'quick_edit' | 'research_spec' | 'full';
 export type ResolvedWorkflowMode = Exclude<WorkflowMode, 'auto'>;
@@ -297,7 +297,7 @@ export type UpdateProjectContextRequest = Partial<ProjectContextPack>;
 
 export interface SendProjectMessageRequest {
   content: string;
-  runtimeMode: RuntimeMode;
+  runtimeMode?: RuntimeMode;
   leadMode?: ProjectLeadMode;
   webSearchEnabled?: boolean;
 }
@@ -319,7 +319,7 @@ export interface StartMissionRequest {
   title?: string;
   prompt: string;
   workspacePath: string;
-  runtimeMode: RuntimeMode;
+  runtimeMode?: RuntimeMode;
   webSearchEnabled: boolean;
   workflowMode?: WorkflowMode;
 }

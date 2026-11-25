@@ -1,20 +1,26 @@
 import { useMemo, useState } from 'react';
-import { FolderOpen, Globe, Pause, Play, Rocket, Sparkles, Square, X } from 'lucide-react';
-import { classifyPrompt, WORKFLOW_MODE_META, type Mission, type RuntimeMode, type WorkflowMode } from '@mao/shared';
+import { FolderOpen, Globe, Pause, Play, Rocket, Sparkles, Square, Users, X } from 'lucide-react';
+import {
+  classifyPrompt,
+  WORKFLOW_MODE_META,
+  type AccountProfile,
+  type Mission,
+  type WorkflowMode,
+} from '@mao/shared';
 
 interface Props {
+  activeAccount: AccountProfile | null;
   activeMission: Mission | null;
   prompt: string;
   onPromptChange: (val: string) => void;
   workspacePath: string;
   onWorkspacePathChange: (val: string) => void;
-  runtimeMode: RuntimeMode;
-  onRuntimeModeChange: (mode: RuntimeMode) => void;
   workflowMode: WorkflowMode;
   onWorkflowModeChange: (mode: WorkflowMode) => void;
   webSearchEnabled: boolean;
   onWebSearchChange: (val: boolean) => void;
   onStartMission: () => Promise<void>;
+  onOpenAccounts: () => void;
   onPause: () => Promise<void>;
   onResume: () => Promise<void>;
   onCancel: () => Promise<void>;
@@ -23,18 +29,18 @@ interface Props {
 }
 
 export function MissionComposer({
+  activeAccount,
   activeMission,
   prompt,
   onPromptChange,
   workspacePath,
   onWorkspacePathChange,
-  runtimeMode,
-  onRuntimeModeChange,
   workflowMode,
   onWorkflowModeChange,
   webSearchEnabled,
   onWebSearchChange,
   onStartMission,
+  onOpenAccounts,
   onPause,
   onResume,
   onCancel,
@@ -236,29 +242,31 @@ export function MissionComposer({
           </div>
 
           <div className="space-y-1.5">
-            <span className="block font-medium text-[var(--text-main)]">Execution Engine</span>
-            <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-bg)] p-1">
+            <span className="block font-medium text-[var(--text-main)]">Active ChatGPT Plus Account</span>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-bg)] px-3 py-2">
+              <div className="min-w-0">
+                <div className="font-semibold text-[var(--text-main)] truncate">
+                  {activeAccount ? activeAccount.label : 'No profile selected'}
+                </div>
+                <div className="text-[10px] text-[var(--text-muted)]">
+                  {activeAccount?.authStatus === 'authenticated'
+                    ? `Signed in · ${activeAccount.usageWindowPercentLeft}% window remaining`
+                    : activeAccount?.authStatus === 'cooldown'
+                    ? 'Usage limit cooldown active'
+                    : 'Not signed in — click Sign In to authenticate via Codex'}
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={() => onRuntimeModeChange('mock')}
-                className={`rounded-md px-2.5 py-1.5 font-medium transition-colors cursor-pointer ${
-                  runtimeMode === 'mock'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
+                onClick={onOpenAccounts}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium cursor-pointer ${
+                  activeAccount?.authStatus === 'authenticated'
+                    ? 'border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--text-main)] hover:border-blue-500'
+                    : 'bg-blue-600 text-white hover:bg-blue-500'
                 }`}
               >
-                Demo Simulation
-              </button>
-              <button
-                type="button"
-                onClick={() => onRuntimeModeChange('codex')}
-                className={`rounded-md px-2.5 py-1.5 font-medium transition-colors cursor-pointer ${
-                  runtimeMode === 'codex'
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text-main)]'
-                }`}
-              >
-                Live ChatGPT Plus
+                <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                {activeAccount?.authStatus === 'authenticated' ? 'Accounts [A]' : 'Sign In [A]'}
               </button>
             </div>
           </div>

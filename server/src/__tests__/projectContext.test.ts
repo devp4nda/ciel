@@ -36,7 +36,6 @@ describe('Project workspaces, portable Context Pack, and account-switch continui
       dataDir: tmpDataDir,
       defaultWorkspacePath: tmpWs,
       codexExecutable: CODEX_TEST_DOUBLE,
-      mockStepDelayMs: 20,
     });
     const addr = await ctx.app.listen({ host: '127.0.0.1', port: 0 });
     baseUrl = addr;
@@ -192,6 +191,8 @@ describe('Project workspaces, portable Context Pack, and account-switch continui
   });
 
   it('delegates edit requests to Engineering Bay via Diff Review and posts settled digests back to the project', async () => {
+    await fetch(`${baseUrl}/api/profiles/plus-1/refresh`, { method: 'POST', headers, body: '{}' });
+
     const projects = (await fetch(`${baseUrl}/api/projects`, { headers }).then((r) => r.json())) as Array<{
       id: string;
     }>;
@@ -202,7 +203,7 @@ describe('Project workspaces, portable Context Pack, and account-switch continui
       headers,
       body: JSON.stringify({
         content: 'Update src/note.ts with a clean greeting helper.',
-        runtimeMode: 'mock',
+        runtimeMode: 'codex',
         leadMode: 'quick_edit',
         webSearchEnabled: false,
       }),

@@ -147,7 +147,7 @@ export function ArchiveOverlay({ completedCount, onClose }: Props) {
                       </div>
                     </div>
                     <div className="mt-0.5 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-                      <span>{m.runtimeMode === 'codex' ? 'Live ChatGPT Plus' : 'Demo Mode'}</span>
+                      <span>ChatGPT Plus</span>
                       <span>{new Date(m.createdAt).toLocaleString()}</span>
                     </div>
                   </button>

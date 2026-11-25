@@ -77,7 +77,7 @@ export function AgentInspector({
                     ? `${activeAccount.usageWindowPercentLeft}% window`
                     : activeAccount.authStatus === 'cooldown'
                     ? 'Cooldown'
-                    : 'Demo / Standby'})
+                    : 'Not Signed In'})
                 </span>
               )}
             </div>

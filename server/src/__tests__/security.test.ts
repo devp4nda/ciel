@@ -96,7 +96,7 @@ describe('local API and WebSocket security controls', () => {
       body: JSON.stringify({
         prompt: 'What is in README?',
         workspacePath: tmpWs,
-        runtimeMode: 'mock',
+        runtimeMode: 'codex',
         webSearchEnabled: false,
       }),
     });

@@ -20,7 +20,7 @@
 - **Language & Tooling:** TypeScript 5.8 (strict ESM), npm workspaces, Vitest 5, `tsx`, `concurrently`.
 - **Frontend & Game Canvas (`client/`):** React 19, Vite 6, Tailwind CSS v4, Lucide React icons, custom HTML5 Canvas 2D sprite atlas + isometric renderer (zero game-engine dependencies), custom Web Audio API 16-bit sound synthesizer.
 - **Backend & Persistence (`server/`):** Fastify 5, `@fastify/cors`, `@fastify/websocket`, built-in Node.js `node:sqlite` (`DatabaseSync`), `diff` (`jsdiff` v9) for unified diffs and atomic backup/undo.
-- **AI Agent Runtime (`server/src/runtimes/`):** Official OpenAI `@openai/codex` CLI (`CodexCliAdapter`) launched directly without shell interpretation with prompts streamed via `stdin`, isolated per-profile `CODEX_HOME` directories, plus offline `MockSimulationAdapter` (`Demo Simulation` mode).
+- **AI Agent Runtime (`server/src/runtimes/`):** Official OpenAI `@openai/codex` CLI (`CodexCliAdapter`) launched directly without shell interpretation with prompts streamed via `stdin`, isolated per-profile `CODEX_HOME` directories, running strictly read-only on live ChatGPT Plus profiles.
 - **Desktop Packaging (`desktop/`):** Electron 45.4.1 (sandboxed BrowserWindow with `contextIsolation`), `esbuild` CJS bundler (`main.cjs`, `preload.cjs`), `electron-builder` (Portable `.exe` + NSIS installer).
 
 ---

@@ -185,7 +185,7 @@ describe('workspace tools, staged validation, atomic batches & conflict-safe und
         title: 'Partial crash recovery',
         prompt: 'Update two files',
         workspacePath: tmpDir,
-        runtimeMode: 'mock',
+        runtimeMode: 'codex',
         workflowMode: 'full',
         resolvedMode: 'full',
         triageReason: 'Test',

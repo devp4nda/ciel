@@ -43,7 +43,7 @@ export interface LeadTurnExecutionResult {
 }
 
 export interface AgentRuntimeAdapter {
-  readonly mode: 'codex' | 'mock';
+  readonly mode: 'codex';
   runStage(ctx: StageExecutionContext): Promise<StageExecutionResult>;
   runLeadTurn?(ctx: LeadTurnExecutionContext): Promise<LeadTurnExecutionResult>;
 }

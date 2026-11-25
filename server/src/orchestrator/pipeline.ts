@@ -55,7 +55,7 @@ export class PipelineOrchestrator {
   constructor(
     private store: OfficeStore,
     private bus: OfficeEventBus,
-    private adapters: Record<'codex' | 'mock', AgentRuntimeAdapter>,
+    private adapter: AgentRuntimeAdapter,
     private writeHooks?: BatchWriteHooks,
   ) {
     this.activeMission = this.store.getLatestMission();
@@ -82,24 +82,22 @@ export class PipelineOrchestrator {
    * Resolves the SINGLE active ChatGPT Plus account powering the office.
    * Never fires multiple ChatGPT Plus accounts simultaneously.
    */
-  private resolveActiveAccount(runtimeMode: 'codex' | 'mock'): AccountProfile {
+  private resolveActiveAccount(): AccountProfile {
     const active = this.store.getActiveProfile();
     if (!active) {
       throw new Error('No account profile exists. Add a ChatGPT Plus account first.');
     }
 
-    if (runtimeMode === 'codex') {
-      if (active.authStatus === 'cooldown') {
-        const untilSuffix = active.cooldownUntil ? ` until ${active.cooldownUntil}` : '';
-        throw new Error(
-          `${active.label} reached its usage limit${untilSuffix}. Wait for the limit window to reset and resume on ${active.label}.`,
-        );
-      }
-      if (active.authStatus !== 'authenticated') {
-        throw new Error(
-          `Active account "${active.label}" is not signed in. Sign in under Accounts [A] or switch to Demo Mode.`,
-        );
-      }
+    if (active.authStatus === 'cooldown') {
+      const untilSuffix = active.cooldownUntil ? ` until ${active.cooldownUntil}` : '';
+      throw new Error(
+        `${active.label} reached its usage limit${untilSuffix}. Wait for the limit window to reset and resume on ${active.label}.`,
+      );
+    }
+    if (active.authStatus !== 'authenticated') {
+      throw new Error(
+        `Active account "${active.label}" is not signed in. Open Accounts [A] and click Sign In with your ChatGPT Plus account.`,
+      );
     }
 
     return active;
@@ -127,13 +125,17 @@ export class PipelineOrchestrator {
       throw new Error('A mission is already in progress. Pause/Stop it before starting another.');
     }
 
+    if (req.runtimeMode && req.runtimeMode !== 'codex') {
+      throw new Error('Demo mode has been removed. Ciel runs live on ChatGPT Plus (codex).');
+    }
+
     const prompt = req.prompt.trim();
     if (!prompt) throw new Error('Mission prompt is required.');
 
     const wsCheck = validateWorkspaceRoot(req.workspacePath);
     if (!wsCheck.ok) throw new Error(wsCheck.error);
 
-    const activeAccount = this.resolveActiveAccount(req.runtimeMode);
+    const activeAccount = this.resolveActiveAccount();
     const triage = classifyPrompt(prompt, req.workflowMode ?? 'auto');
     const modeMeta = WORKFLOW_MODE_META[triage.resolvedMode];
 
@@ -163,7 +165,7 @@ export class PipelineOrchestrator {
       title,
       prompt,
       workspacePath: wsCheck.resolved,
-      runtimeMode: req.runtimeMode,
+      runtimeMode: 'codex',
       workflowMode: triage.requestedMode,
       resolvedMode: triage.resolvedMode,
       triageReason: triage.reason,
@@ -186,7 +188,7 @@ export class PipelineOrchestrator {
     this.persistAndEmit(mission);
     this.bus.emitFeed(
       'RECEPTION',
-      `Dispatched "${mission.title}" via ${activeAccount.label} (${mission.runtimeMode === 'codex' ? 'Live ChatGPT Plus' : 'Demo Mode'})`,
+      `Dispatched "${mission.title}" via ${activeAccount.label} (ChatGPT Plus)`,
       'reception',
       'info',
     );
@@ -206,7 +208,7 @@ export class PipelineOrchestrator {
     stageKeys: Array<Exclude<PipelineStageKey, 'approval'>>,
     revisionFeedback?: string,
   ): Promise<void> {
-    const adapter = this.adapters[mission.runtimeMode];
+    const adapter = this.adapter;
     const signal = this.abortController?.signal ?? new AbortController().signal;
     let prevNodeId: string = 'reception';
 
@@ -218,7 +220,7 @@ export class PipelineOrchestrator {
         const meta = STAGE_META.find((m) => m.key === stageKey)!;
         const departmentId = meta.departmentId!;
         const stageRun = mission.stages.find((s) => s.stageKey === stageKey)!;
-        const activeAccount = this.resolveActiveAccount(mission.runtimeMode);
+        const activeAccount = this.resolveActiveAccount();
 
         mission.activeAccountId = activeAccount.id;
         mission.limitNotice = null;
@@ -441,7 +443,7 @@ export class PipelineOrchestrator {
       this.bus.emitProfiles(this.store.listProfiles(), this.store.getActiveProfile()?.id ?? null);
     }
 
-    if (mission.runtimeMode === 'codex' && profile.authStatus !== 'authenticated') {
+    if (profile.authStatus !== 'authenticated') {
       throw new Error(`${profile.label} is not signed in. Verify sign-in before resuming.`);
     }
 

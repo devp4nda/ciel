@@ -51,7 +51,7 @@ Between mission stages, coworkers roam naturally across rooms through doorways, 
 - **Click Mochi the Office Cat (Rec Room)** — Pet Mochi for `♥ PURR` sparkles, purr sound, and pet counter.
 - **Rec Room Trophy Shelf** — Progressive studio trophies unlock as you complete missions (Golden Mug → Sakura Bonsai → Starlight Award → Ciel Crown).
 - **Active Profile Switcher `[A]`** — Manage saved ChatGPT Plus profiles (`codex login`, Verify, Disconnect, **Set Active**, or **Resume Mission** on the same profile after usage-limit reset).
-- **Reception Desk `[M]`** — Mission Brief, Workflow Mode selector + live Triage preview, native Windows **Browse…** local workspace picker, `Demo` / `Live ChatGPT Plus` toggle, Pause/Stop, and Dispatch.
+- **Reception Desk `[M]`** — Mission Brief, Workflow Mode selector + live Triage preview, native Windows **Browse…** local workspace picker, active ChatGPT Plus profile status, Pause/Stop, and Dispatch.
 - **Mission History Archive & Trophies `[H]`** *(Lobby Filing Cabinet)* — Browse past missions, mode badges, inspect stage transcripts, and track Trophy Shelf unlocks.
 - **3 Specialist Rooms `[1]` `[2]` `[3]`** — Strategy Studio `[1]`, Research Lab `[2]`, Engineering Bay `[3]`.
 - **War Room Corkboard `[W]`** — Stage pipeline overview, triage rationale, live transcripts, and Quick Edit staged diffs.

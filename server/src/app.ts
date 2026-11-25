@@ -26,7 +26,6 @@ import {
 import type { AgentRuntimeAdapter } from './runtimes/adapter.js';
 import { CodexCliAdapter } from './runtimes/codexCli.js';
 import type { CodexSpawnFn } from './runtimes/codexLauncher.js';
-import { MockSimulationAdapter } from './runtimes/mockSim.js';
 import { OriginHostPolicy, SessionAuthManager } from './security/auth.js';
 import {
   listWorkspaceTree,
@@ -43,8 +42,7 @@ export interface ServerOptions {
   commandRunner?: CommandRunner;
   codexExecutable?: string;
   codexSpawnFn?: CodexSpawnFn;
-  mockStepDelayMs?: number;
-  adaptersOverride?: Partial<Record<'codex' | 'mock', AgentRuntimeAdapter>>;
+  adapterOverride?: AgentRuntimeAdapter;
   writeHooks?: BatchWriteHooks;
   allowedOrigins?: string[];
   devOriginBootstrap?: boolean;
@@ -90,17 +88,14 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
     options.codexSpawnFn,
     options.codexExecutable,
   );
-  const adapters: Record<'codex' | 'mock', AgentRuntimeAdapter> = {
-    codex:
-      options.adaptersOverride?.codex ??
-      new CodexCliAdapter({
-        codexExecutable: options.codexExecutable,
-        spawnFn: options.codexSpawnFn,
-      }),
-    mock: options.adaptersOverride?.mock ?? new MockSimulationAdapter(options.mockStepDelayMs ?? 260),
-  };
-  const orchestrator = new PipelineOrchestrator(store, bus, adapters, options.writeHooks);
-  const projectManager = new ProjectManager(store, bus, orchestrator, adapters);
+  const adapter: AgentRuntimeAdapter =
+    options.adapterOverride ??
+    new CodexCliAdapter({
+      codexExecutable: options.codexExecutable,
+      spawnFn: options.codexSpawnFn,
+    });
+  const orchestrator = new PipelineOrchestrator(store, bus, adapter, options.writeHooks);
+  const projectManager = new ProjectManager(store, bus, orchestrator, adapter);
   orchestrator.setMissionSettledListener((m) => projectManager.handleMissionSettled(m));
 
   const app = Fastify({ logger: false });

@@ -26,7 +26,6 @@ import {
   type Project,
   type ProjectDetailResponse,
   type ProjectLeadMode,
-  type RuntimeMode,
   type UpdateProjectContextRequest,
 } from '@mao/shared';
 import { MarkdownContent } from './MarkdownContent';
@@ -48,15 +47,12 @@ interface Props {
     projectId: string,
     content: string,
     leadMode: ProjectLeadMode,
-    runtimeMode: RuntimeMode,
     webSearchEnabled: boolean,
   ) => Promise<void>;
   onCancelTurn: (projectId: string) => Promise<void>;
   onValidateWorkspace: (dir: string) => Promise<{ ok: true; resolved: string } | { ok: false; error: string }>;
   activeAccount: AccountProfile | null;
   activeMission: Mission | null;
-  runtimeMode: RuntimeMode;
-  onRuntimeModeChange: (mode: RuntimeMode) => void;
   webSearchEnabled: boolean;
   onWebSearchChange: (val: boolean) => void;
   onOpenAccounts: () => void;
@@ -89,8 +85,6 @@ export function ProjectLeadDesk({
   onValidateWorkspace,
   activeAccount,
   activeMission,
-  runtimeMode,
-  onRuntimeModeChange,
   webSearchEnabled,
   onWebSearchChange,
   onOpenAccounts,
@@ -199,7 +193,7 @@ export function ProjectLeadDesk({
     setError(null);
     setSending(true);
     try {
-      await onSendMessage(project.id, trimmed, leadMode, runtimeMode, webSearchEnabled);
+      await onSendMessage(project.id, trimmed, leadMode, webSearchEnabled);
       setDraftMsg('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -560,6 +554,23 @@ export function ProjectLeadDesk({
             onSubmit={handleSend}
             className="border-t border-[var(--surface-border)] bg-[var(--surface-card)] p-3 space-y-2 text-xs"
           >
+            {activeAccount?.authStatus !== 'authenticated' && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200">
+                <span>
+                  {activeAccount?.authStatus === 'cooldown'
+                    ? `${activeAccount.label} is in usage cooldown.`
+                    : `${activeAccount?.label ?? 'Active profile'} is not signed in yet.`}
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenAccounts}
+                  className="shrink-0 rounded-md bg-blue-600 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                >
+                  Open Accounts [A]
+                </button>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               <select
                 aria-label="Lead routing mode"
@@ -573,19 +584,6 @@ export function ProjectLeadDesk({
                   </option>
                 ))}
               </select>
-
-              <button
-                type="button"
-                onClick={() => onRuntimeModeChange(runtimeMode === 'codex' ? 'mock' : 'codex')}
-                className={`rounded-lg border px-2 py-1 font-mono text-[10px] font-medium cursor-pointer ${
-                  runtimeMode === 'codex'
-                    ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                    : 'border-[var(--surface-border)] bg-[var(--surface-bg)] text-[var(--text-main)]'
-                }`}
-                title="Toggle between Demo Simulation and Live ChatGPT Plus"
-              >
-                {runtimeMode === 'codex' ? 'Live Plus' : 'Demo'}
-              </button>
 
               <button
                 type="button"
