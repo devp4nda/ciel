@@ -3,6 +3,38 @@ export type RuntimeMode = 'codex' | 'mock';
 export type WorkflowMode = 'auto' | 'quick_ask' | 'quick_edit' | 'research_spec' | 'full';
 export type ResolvedWorkflowMode = Exclude<WorkflowMode, 'auto'>;
 
+export interface ProjectContextPack {
+  summary: string;
+  decisions: string[];
+  activeGoals: string[];
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  workspacePath: string;
+  context: ProjectContextPack;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ProjectMessageRole = 'user' | 'lead' | 'system';
+export type ProjectMessageStatus = 'streaming' | 'completed' | 'cancelled' | 'error';
+export type ProjectLeadMode = 'auto' | 'direct_chat' | 'quick_ask' | 'quick_edit' | 'research_spec' | 'full';
+
+export interface ProjectMessage {
+  id: string;
+  projectId: string;
+  role: ProjectMessageRole;
+  content: string;
+  profileId: string | null;
+  profileLabel: string | null;
+  missionId: string | null;
+  status: ProjectMessageStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface TriageDecision {
   requestedMode: WorkflowMode;
   resolvedMode: ResolvedWorkflowMode;
@@ -169,6 +201,7 @@ export type MissionStatus =
 
 export interface Mission {
   id: string;
+  projectId?: string | null;
   title: string;
   prompt: string;
   workspacePath: string;
@@ -214,6 +247,7 @@ export interface OfficeSnapshot {
   defaultWorkspacePath: string;
   profiles: AccountProfile[];
   activeProfileId: string | null;
+  projects: Project[];
   activeMission: Mission | null;
   recentMissions: Array<
     Pick<
@@ -231,6 +265,10 @@ export type OfficeEvent =
   | { type: 'profiles.updated'; profiles: AccountProfile[]; activeProfileId: string | null }
   | { type: 'mission.updated'; mission: Mission }
   | { type: 'agent.stream'; missionId: string; agentId: string; chunk: string; tokensEstimated: number }
+  | { type: 'project.updated'; project: Project }
+  | { type: 'project.deleted'; projectId: string }
+  | { type: 'project.message'; projectId: string; message: ProjectMessage }
+  | { type: 'project.stream'; projectId: string; messageId: string; chunk: string }
   | { type: 'office.packet'; packet: OfficePacketEvent }
   | { type: 'feed.entry'; entry: FeedEntry };
 
@@ -242,7 +280,42 @@ export interface CreateProfileRequest {
   model?: string;
 }
 
+export interface CreateProjectRequest {
+  name: string;
+  workspacePath: string;
+  summary?: string;
+  decisions?: string[];
+  activeGoals?: string[];
+}
+
+export type UpdateProjectRequest = Partial<{
+  name: string;
+  workspacePath: string;
+}>;
+
+export type UpdateProjectContextRequest = Partial<ProjectContextPack>;
+
+export interface SendProjectMessageRequest {
+  content: string;
+  runtimeMode: RuntimeMode;
+  leadMode?: ProjectLeadMode;
+  webSearchEnabled?: boolean;
+}
+
+export interface ProjectDetailResponse {
+  project: Project;
+  messages: ProjectMessage[];
+  recentMissions: Array<
+    Pick<
+      Mission,
+      'id' | 'title' | 'status' | 'runtimeMode' | 'resolvedMode' | 'createdAt' | 'activeAccountId' | 'hasUndoBackup'
+    >
+  >;
+  contextPreview: string;
+}
+
 export interface StartMissionRequest {
+  projectId?: string | null;
   title?: string;
   prompt: string;
   workspacePath: string;

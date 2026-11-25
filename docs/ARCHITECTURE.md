@@ -69,7 +69,9 @@ Configured in `server/src/profiles/manager.ts` and `server/src/orchestrator/pipe
 
 ### SQLite Tables (`server/src/db/store.ts`)
 - `profiles`: `CODEX_HOME` paths, auth state, active flag (`is_active`), cooldown metadata.
-- `missions`: mission brief, target workspace path, `runtime_mode`, `workflow_mode`, `resolved_mode`, `triage_reason`, `status`, `current_stage`, JSON stage/subagent arrays, and `has_undo_backup`.
+- `projects`: named project workspaces bound to local folders (`workspace_path`), editable project summaries, pinned key decisions (`decisions_json`), and active goals (`active_goals_json`).
+- `project_messages`: persistent Lead Chat conversation per project tagged with `profile_id` / `profile_label` and linked `mission_id`.
+- `missions`: mission brief, optional `project_id`, target workspace path, `runtime_mode`, `workflow_mode`, `resolved_mode`, `triage_reason`, `status`, `current_stage`, JSON stage/subagent arrays, and `has_undo_backup`.
 - `staged_changes`: unified diffs, pre-write SHA-256 fingerprints (`original_existed`, `original_sha256`), and per-change status (`pending`, `applied`, `rejected`, `reverted`).
 - `write_batches` & `file_backups`: durable pre-write batch recovery state (`batch_id`, `apply_state`, pre/post SHA-256 hashes) powering crash recovery and conflict-safe Undo (`undoLastApply()`).
 - `feed_entries`: chronological studio activity stream.
@@ -78,10 +80,11 @@ Configured in `server/src/profiles/manager.ts` and `server/src/orchestrator/pipe
 All `/api/*` endpoints require a short-lived Bearer token (`Authorization: Bearer <token>`), loopback `Host`, and strict `Origin` validation:
 - `GET /api/health` · `GET /api/snapshot` · `POST /api/session/refresh`
 - `POST /api/workspace/validate` · `GET /api/workspace/tree`
+- `GET|POST /api/projects` · `GET|PATCH|DELETE /api/projects/:id` · `PATCH /api/projects/:id/context` · `POST /api/projects/:id/{messages,cancel}`
 - `GET|POST /api/profiles` · `PATCH /api/profiles/:id` · `POST /api/profiles/:id/{activate,login,refresh,disconnect}`
 - `GET|POST /api/missions` · `GET /api/missions/:id` · `POST /api/missions/{pause,resume,cancel}`
 - `POST /api/missions/:id/{resume-after-limit,approval,undo}`
-- `WS /ws`: requires strict `Host`/`Origin` check and first-frame `{ type: "auth", token }` handshake before streaming `auth.ok`, `snapshot`, `profiles.updated`, `mission.updated`, `agent.stream`, `office.packet`, and `feed.entry` events.
+- `WS /ws`: requires strict `Host`/`Origin` check and first-frame `{ type: "auth", token }` handshake before streaming `auth.ok`, `snapshot`, `profiles.updated`, `project.updated`, `project.deleted`, `project.message`, `project.stream`, `mission.updated`, `agent.stream`, `office.packet`, and `feed.entry` events.
 
 ---
 

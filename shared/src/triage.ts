@@ -1,4 +1,10 @@
-import type { PipelineStageKey, ResolvedWorkflowMode, TriageDecision, WorkflowMode } from './types.js';
+import type {
+  PipelineStageKey,
+  ProjectLeadMode,
+  ResolvedWorkflowMode,
+  TriageDecision,
+  WorkflowMode,
+} from './types.js';
 
 export interface WorkflowModeMeta {
   mode: ResolvedWorkflowMode;
@@ -142,4 +148,48 @@ export function classifyPrompt(prompt: string, requestedMode: WorkflowMode = 'au
     'full',
     'General or ambiguous brief — using Full 5-Stage pipeline with Approval Gate for safety.',
   );
+}
+
+export type LeadRouteDecision =
+  | { action: 'direct_chat'; reason: string }
+  | { action: 'delegate'; workflowMode: ResolvedWorkflowMode; reason: string };
+
+export function classifyLeadMessage(
+  content: string,
+  leadMode: ProjectLeadMode = 'auto',
+): LeadRouteDecision {
+  if (leadMode === 'direct_chat') {
+    return {
+      action: 'direct_chat',
+      reason: 'Direct conversation with Ciel (Lead Agent) using Project Context Pack.',
+    };
+  }
+
+  if (
+    leadMode === 'quick_ask' ||
+    leadMode === 'quick_edit' ||
+    leadMode === 'research_spec' ||
+    leadMode === 'full'
+  ) {
+    const meta = WORKFLOW_MODE_META[leadMode];
+    return {
+      action: 'delegate',
+      workflowMode: leadMode,
+      reason: `Manually routed via Lead Desk as ${meta.label} (${meta.stageCountLabel}).`,
+    };
+  }
+
+  const decision = classifyPrompt(content, 'auto');
+  if (decision.resolvedMode === 'quick_ask') {
+    return {
+      action: 'direct_chat',
+      reason: 'Conversational question — Ciel will answer directly using your Project Context Pack.',
+    };
+  }
+
+  return {
+    action: 'delegate',
+    workflowMode: decision.resolvedMode,
+    reason: decision.reason,
+  };
 }

@@ -8,6 +8,11 @@ import type {
   PipelineStageKey,
   PodColorSlot,
   ProfileAuthStatus,
+  Project,
+  ProjectContextPack,
+  ProjectMessage,
+  ProjectMessageRole,
+  ProjectMessageStatus,
   StageRun,
   StagedChangeStatus,
   StagedFileChange,
@@ -86,6 +91,7 @@ export class OfficeStore {
 
       CREATE TABLE IF NOT EXISTS missions (
         id TEXT PRIMARY KEY,
+        project_id TEXT,
         title TEXT NOT NULL,
         prompt TEXT NOT NULL,
         workspace_path TEXT NOT NULL,
@@ -154,6 +160,31 @@ export class OfficeStore {
         node_id TEXT NOT NULL,
         level TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        workspace_path TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        decisions_json TEXT NOT NULL DEFAULT '[]',
+        active_goals_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS project_messages (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        profile_id TEXT,
+        profile_label TEXT,
+        mission_id TEXT,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+      );
     `);
   }
 
@@ -165,6 +196,9 @@ export class OfficeStore {
   private runMigrations(): void {
     if (!this.hasColumn('profiles', 'is_active')) {
       this.db.exec('ALTER TABLE profiles ADD COLUMN is_active INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!this.hasColumn('missions', 'project_id')) {
+      this.db.exec('ALTER TABLE missions ADD COLUMN project_id TEXT');
     }
     if (!this.hasColumn('missions', 'active_account_id')) {
       this.db.exec('ALTER TABLE missions ADD COLUMN active_account_id TEXT');
@@ -461,12 +495,13 @@ export class OfficeStore {
     this.db
       .prepare(`
         INSERT INTO missions (
-          id, title, prompt, workspace_path, runtime_mode,
+          id, project_id, title, prompt, workspace_path, runtime_mode,
           workflow_mode, resolved_mode, triage_reason, web_search_enabled,
           status, current_stage, active_account_id, limit_notice, revision_count,
           stages_json, subagents_json, has_undo_backup, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
+          project_id = excluded.project_id,
           title = excluded.title,
           workflow_mode = excluded.workflow_mode,
           resolved_mode = excluded.resolved_mode,
@@ -483,6 +518,7 @@ export class OfficeStore {
       `)
       .run(
         mission.id,
+        mission.projectId ?? null,
         mission.title,
         mission.prompt,
         mission.workspacePath,
@@ -685,13 +721,10 @@ export class OfficeStore {
     this.db.prepare('DELETE FROM file_backups WHERE mission_id = ?').run(missionId);
   }
 
-  getMission(id: string): Mission | null {
-    const row = this.db.prepare('SELECT * FROM missions WHERE id = ?').get(id) as
-      | Record<string, unknown>
-      | undefined;
-    if (!row) return null;
+  private rowToMission(row: Record<string, unknown>): Mission {
     return {
       id: String(row.id),
+      projectId: row.project_id == null ? null : String(row.project_id),
       title: String(row.title),
       prompt: String(row.prompt),
       workspacePath: String(row.workspace_path),
@@ -714,6 +747,13 @@ export class OfficeStore {
     };
   }
 
+  getMission(id: string): Mission | null {
+    const row = this.db.prepare('SELECT * FROM missions WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToMission(row) : null;
+  }
+
   getLatestMission(): Mission | null {
     const row = this.db
       .prepare('SELECT id FROM missions ORDER BY created_at DESC LIMIT 1')
@@ -726,16 +766,25 @@ export class OfficeStore {
   ): Array<
     Pick<
       Mission,
-      'id' | 'title' | 'status' | 'runtimeMode' | 'resolvedMode' | 'createdAt' | 'activeAccountId' | 'hasUndoBackup'
+      | 'id'
+      | 'projectId'
+      | 'title'
+      | 'status'
+      | 'runtimeMode'
+      | 'resolvedMode'
+      | 'createdAt'
+      | 'activeAccountId'
+      | 'hasUndoBackup'
     >
   > {
     const rows = this.db
       .prepare(
-        'SELECT id, title, status, runtime_mode, resolved_mode, created_at, active_account_id, has_undo_backup FROM missions ORDER BY created_at DESC LIMIT ?',
+        'SELECT id, project_id, title, status, runtime_mode, resolved_mode, created_at, active_account_id, has_undo_backup FROM missions ORDER BY created_at DESC LIMIT ?',
       )
       .all(limit) as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
+      projectId: r.project_id == null ? null : String(r.project_id),
       title: String(r.title),
       status: String(r.status) as Mission['status'],
       runtimeMode: String(r.runtime_mode) as Mission['runtimeMode'],
@@ -744,6 +793,226 @@ export class OfficeStore {
       activeAccountId: r.active_account_id == null ? null : String(r.active_account_id),
       hasUndoBackup: Number(r.has_undo_backup) === 1,
     }));
+  }
+
+  listProjectMissions(projectId: string, limit = 15): Mission[] {
+    const rows = this.db
+      .prepare('SELECT * FROM missions WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?')
+      .all(projectId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.rowToMission(r));
+  }
+
+  listProjectMissionSummaries(
+    projectId: string,
+    limit = 20,
+  ): Array<
+    Pick<
+      Mission,
+      | 'id'
+      | 'projectId'
+      | 'title'
+      | 'status'
+      | 'runtimeMode'
+      | 'resolvedMode'
+      | 'createdAt'
+      | 'activeAccountId'
+      | 'hasUndoBackup'
+    >
+  > {
+    const rows = this.db
+      .prepare(
+        'SELECT id, project_id, title, status, runtime_mode, resolved_mode, created_at, active_account_id, has_undo_backup FROM missions WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      )
+      .all(projectId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      projectId: r.project_id == null ? null : String(r.project_id),
+      title: String(r.title),
+      status: String(r.status) as Mission['status'],
+      runtimeMode: String(r.runtime_mode) as Mission['runtimeMode'],
+      resolvedMode: (r.resolved_mode ? String(r.resolved_mode) : 'full') as Mission['resolvedMode'],
+      createdAt: String(r.created_at),
+      activeAccountId: r.active_account_id == null ? null : String(r.active_account_id),
+      hasUndoBackup: Number(r.has_undo_backup) === 1,
+    }));
+  }
+
+  private rowToProject(row: Record<string, unknown>): Project {
+    return {
+      id: String(row.id),
+      name: String(row.name),
+      workspacePath: String(row.workspace_path),
+      context: {
+        summary: String(row.summary ?? ''),
+        decisions: JSON.parse(String(row.decisions_json ?? '[]')) as string[],
+        activeGoals: JSON.parse(String(row.active_goals_json ?? '[]')) as string[],
+      },
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  ensureDefaultProject(defaultWorkspacePath: string): Project {
+    const existing = this.listProjects();
+    if (existing.length > 0) return existing[0];
+    const resolved = path.resolve(defaultWorkspacePath);
+    const baseName = path.basename(resolved);
+    const name = baseName && baseName.trim() ? baseName.trim() : 'Default Project';
+    return this.createProject({
+      id: 'proj-default',
+      name,
+      workspacePath: resolved,
+      summary: `Primary workspace project scoped to ${resolved}.`,
+      decisions: [],
+      activeGoals: [],
+    });
+  }
+
+  listProjects(): Project[] {
+    const rows = this.db
+      .prepare('SELECT * FROM projects ORDER BY updated_at DESC, created_at DESC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.rowToProject(r));
+  }
+
+  getProject(id: string): Project | null {
+    const row = this.db.prepare('SELECT * FROM projects WHERE id = ?').get(id) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.rowToProject(row) : null;
+  }
+
+  createProject(input: {
+    id: string;
+    name: string;
+    workspacePath: string;
+    summary?: string;
+    decisions?: string[];
+    activeGoals?: string[];
+  }): Project {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(`
+        INSERT INTO projects (
+          id, name, workspace_path, summary, decisions_json, active_goals_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `)
+      .run(
+        input.id,
+        input.name,
+        input.workspacePath,
+        input.summary ?? '',
+        JSON.stringify(input.decisions ?? []),
+        JSON.stringify(input.activeGoals ?? []),
+        now,
+        now,
+      );
+    return this.getProject(input.id)!;
+  }
+
+  updateProject(
+    id: string,
+    patch: Partial<{ name: string; workspacePath: string }>,
+  ): Project | null {
+    const current = this.getProject(id);
+    if (!current) return null;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(`
+        UPDATE projects SET
+          name = ?,
+          workspace_path = ?,
+          updated_at = ?
+        WHERE id = ?
+      `)
+      .run(patch.name ?? current.name, patch.workspacePath ?? current.workspacePath, now, id);
+    return this.getProject(id);
+  }
+
+  updateProjectContext(id: string, patch: Partial<ProjectContextPack>): Project | null {
+    const current = this.getProject(id);
+    if (!current) return null;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(`
+        UPDATE projects SET
+          summary = ?,
+          decisions_json = ?,
+          active_goals_json = ?,
+          updated_at = ?
+        WHERE id = ?
+      `)
+      .run(
+        patch.summary ?? current.context.summary,
+        JSON.stringify(patch.decisions ?? current.context.decisions),
+        JSON.stringify(patch.activeGoals ?? current.context.activeGoals),
+        now,
+        id,
+      );
+    return this.getProject(id);
+  }
+
+  touchProject(id: string): void {
+    this.db
+      .prepare('UPDATE projects SET updated_at = ? WHERE id = ?')
+      .run(new Date().toISOString(), id);
+  }
+
+  deleteProject(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    return Number(res.changes) > 0;
+  }
+
+  private rowToProjectMessage(row: Record<string, unknown>): ProjectMessage {
+    return {
+      id: String(row.id),
+      projectId: String(row.project_id),
+      role: String(row.role) as ProjectMessageRole,
+      content: String(row.content),
+      profileId: row.profile_id == null ? null : String(row.profile_id),
+      profileLabel: row.profile_label == null ? null : String(row.profile_label),
+      missionId: row.mission_id == null ? null : String(row.mission_id),
+      status: String(row.status) as ProjectMessageStatus,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  listProjectMessages(projectId: string, limit = 60): ProjectMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (
+          SELECT *, rowid AS _rid FROM project_messages WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?
+        ) ORDER BY created_at ASC, _rid ASC`,
+      )
+      .all(projectId, limit) as Array<Record<string, unknown>>;
+    return rows.map((r) => this.rowToProjectMessage(r));
+  }
+
+  saveProjectMessage(msg: ProjectMessage): void {
+    this.db
+      .prepare(`
+        INSERT INTO project_messages (
+          id, project_id, role, content, profile_id, profile_label, mission_id, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          content = excluded.content,
+          status = excluded.status,
+          mission_id = excluded.mission_id,
+          updated_at = excluded.updated_at
+      `)
+      .run(
+        msg.id,
+        msg.projectId,
+        msg.role,
+        msg.content,
+        msg.profileId,
+        msg.profileLabel,
+        msg.missionId,
+        msg.status,
+        msg.createdAt,
+        msg.updatedAt,
+      );
   }
 
   countCompletedMissions(): number {

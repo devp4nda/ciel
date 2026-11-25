@@ -2,12 +2,19 @@ import type {
   AccountProfile,
   ApprovalDecisionRequest,
   CreateProfileRequest,
+  CreateProjectRequest,
   Mission,
   OfficeEvent,
   OfficeSnapshot,
   PipelineStageKey,
+  Project,
+  ProjectDetailResponse,
+  ProjectMessage,
+  SendProjectMessageRequest,
   StartMissionRequest,
   UndoConflict,
+  UpdateProjectContextRequest,
+  UpdateProjectRequest,
 } from '@mao/shared';
 
 // Strictly volatile in-memory session credential (never stored in Web Storage, URLs, or console)
@@ -92,7 +99,7 @@ async function jsonRequest<T>(url: string, init?: RequestInit, retried = false):
   const res = await fetch(url, {
     ...init,
     headers: {
-      'Content-Type': 'application/json',
+      ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers ?? {}),
       Authorization: `Bearer ${token}`,
     },
@@ -186,6 +193,45 @@ export const officeApi = {
       `/api/missions/${encodeURIComponent(missionId)}/undo`,
       { method: 'POST', body: '{}' },
     ),
+  listProjects: () => jsonRequest<Project[]>('/api/projects'),
+  createProject: (req: CreateProjectRequest) =>
+    jsonRequest<Project>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(req),
+    }),
+  getProjectDetail: (projectId: string) =>
+    jsonRequest<ProjectDetailResponse>(`/api/projects/${encodeURIComponent(projectId)}`),
+  updateProject: (projectId: string, patch: UpdateProjectRequest) =>
+    jsonRequest<Project>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+  updateProjectContext: (projectId: string, patch: UpdateProjectContextRequest) =>
+    jsonRequest<{ project: Project; contextPreview: string }>(
+      `/api/projects/${encodeURIComponent(projectId)}/context`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
+  deleteProject: (projectId: string) =>
+    jsonRequest<{ deleted: true; remainingProjects: Project[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}`,
+      { method: 'DELETE' },
+    ),
+  sendProjectMessage: (projectId: string, req: SendProjectMessageRequest) =>
+    jsonRequest<{ userMessage: ProjectMessage; assistantMessage: ProjectMessage; mission: Mission | null }>(
+      `/api/projects/${encodeURIComponent(projectId)}/messages`,
+      {
+        method: 'POST',
+        body: JSON.stringify(req),
+      },
+    ),
+  cancelProjectTurn: (projectId: string) =>
+    jsonRequest<{ cancelled: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/cancel`, {
+      method: 'POST',
+      body: '{}',
+    }),
 };
 
 export function connectOfficeWebSocket(

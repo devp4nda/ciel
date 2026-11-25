@@ -1,6 +1,12 @@
 import { listWorkspaceTree, readWorkspaceFile } from '../tools/workspace.js';
 import type { ProposedEditInput } from '../tools/workspace.js';
-import type { AgentRuntimeAdapter, StageExecutionContext, StageExecutionResult } from './adapter.js';
+import type {
+  AgentRuntimeAdapter,
+  LeadTurnExecutionContext,
+  LeadTurnExecutionResult,
+  StageExecutionContext,
+  StageExecutionResult,
+} from './adapter.js';
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -35,7 +41,10 @@ export class MockSimulationAdapter implements AgentRuntimeAdapter {
 
   constructor(private stepDelayMs = 260) {}
 
-  private async streamLines(lines: string[], ctx: StageExecutionContext): Promise<string> {
+  private async streamLines(
+    lines: string[],
+    ctx: { signal: AbortSignal; onChunk: (chunk: string) => void },
+  ): Promise<string> {
     let out = '';
     for (const line of lines) {
       await sleep(this.stepDelayMs, ctx.signal);
@@ -44,6 +53,29 @@ export class MockSimulationAdapter implements AgentRuntimeAdapter {
       ctx.onChunk(piece);
     }
     return out.trim();
+  }
+
+  async runLeadTurn(ctx: LeadTurnExecutionContext): Promise<LeadTurnExecutionResult> {
+    ctx.onToolActivity('load_project_context_pack');
+    const tree = listWorkspaceTree(ctx.workspacePath, 25);
+    const shortGoal = ctx.prompt.trim().slice(0, 120);
+    const priorMatch = ctx.projectContextBlock.match(/Recent Lead Conversation History[\s\S]*/);
+    const hasPriorTurns = Boolean(priorMatch && priorMatch[0].includes('[User]:'));
+
+    const output = await this.streamLines(
+      [
+        `### Ciel Lead Response (${ctx.profile.label})`,
+        `I've reviewed your **Portable Project Context Pack** (${ctx.projectContextBlock.length} chars) and scanned **${tree.length}** entries in \`${ctx.workspacePath}\`.`,
+        `- **Latest Request**: ${shortGoal}`,
+        hasPriorTurns
+          ? `- **Cross-Account Continuity**: Prior project decisions and conversation history were carried cleanly into **${ctx.profile.label}**.`
+          : `- **Project Memory Active**: All decisions and follow-ups from this conversation are saved locally for future account switches.`,
+        `- **Read-Only Guarantee**: No workspace files were modified. Switch to *Quick Edit* or *Full 5-Stage* whenever you want Ciel to draft file changes into the Diff Review Gate.`,
+      ],
+      ctx,
+    );
+
+    return { outputText: output };
   }
 
   async runStage(ctx: StageExecutionContext): Promise<StageExecutionResult> {

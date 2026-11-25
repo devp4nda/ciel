@@ -82,7 +82,7 @@ Module._load = function (req, parent, isMain) {
             if (jsRes.status !== 200) throw new Error('Expected 200 for JS asset, got ' + jsRes.status);
 
             // 2. Reject unauthenticated HTTP routes
-            for (const p of ['/api/health', '/api/snapshot', '/api/profiles', '/api/missions', '/api/workspace/tree']) {
+            for (const p of ['/api/health', '/api/snapshot', '/api/profiles', '/api/projects', '/api/missions', '/api/workspace/tree']) {
               const unauth = await fetch(appUrl + p);
               if (unauth.status !== 401) {
                 throw new Error('Expected 401 on unauthenticated ' + p + ', got ' + unauth.status);
@@ -218,6 +218,55 @@ Module._load = function (req, parent, isMain) {
               throw new Error('Undo failed to remove created file: ' + JSON.stringify(undone));
             }
 
+            // 9. Project Context Pack & account-switch Lead turn continuity
+            const createProjRes = await fetch(appUrl + '/api/projects', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({
+                name: 'Packaged Continuity Project',
+                workspacePath: tmpTargetWs,
+                summary: 'Packaged verification project summary.',
+                decisions: ['Keep context local across switches'],
+                activeGoals: ['Verify packaged Lead Desk turn'],
+              }),
+            });
+            const createdProj = await createProjRes.json();
+            if (createProjRes.status !== 201 || !createdProj.id) {
+              throw new Error('Failed to create packaged verification project: ' + JSON.stringify(createdProj));
+            }
+
+            await fetch(appUrl + '/api/profiles/plus-2/refresh', { method: 'POST', headers: authHeaders, body: '{}' });
+            await fetch(appUrl + '/api/profiles/plus-2/activate', { method: 'POST', headers: authHeaders, body: '{}' });
+
+            const leadMsgRes = await fetch(appUrl + '/api/projects/' + createdProj.id + '/messages', {
+              method: 'POST',
+              headers: authHeaders,
+              body: JSON.stringify({
+                content: 'Summarize our packaged continuity goal.',
+                runtimeMode: 'codex',
+                leadMode: 'direct_chat',
+                webSearchEnabled: false,
+              }),
+            });
+            if (leadMsgRes.status !== 201) {
+              throw new Error('Packaged project Lead turn failed: ' + leadMsgRes.status);
+            }
+
+            let projDetail = null;
+            for (let i = 0; i < 60; i++) {
+              projDetail = await fetch(appUrl + '/api/projects/' + createdProj.id, { headers: authHeaders }).then((r) => r.json());
+              if (projDetail.messages && projDetail.messages.length >= 2 && projDetail.messages.every((m) => m.status === 'completed')) {
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 80));
+            }
+            if (!projDetail || !projDetail.messages || projDetail.messages.length < 2 || projDetail.messages[1].status !== 'completed') {
+              throw new Error('Packaged Lead reply did not settle: ' + JSON.stringify(projDetail));
+            }
+            if (projDetail.messages[1].profileId !== 'plus-2') {
+              throw new Error('Expected switched profile plus-2 on Lead reply, got: ' + projDetail.messages[1].profileId);
+            }
+
             fs.writeFileSync(
               reportFile,
               JSON.stringify({
@@ -228,6 +277,8 @@ Module._load = function (req, parent, isMain) {
                 missionId: mission.id,
                 approvedPath: mission.stagedChanges[0].relativePath,
                 restoredPaths: undone.restoredPaths,
+                projectId: createdProj.id,
+                leadProfileId: projDetail.messages[1].profileId,
               }),
             );
           } catch (err) {

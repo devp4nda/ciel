@@ -1,7 +1,13 @@
 import type { StagedChangeAction } from '@mao/shared';
 import type { ProposedEditInput } from '../tools/workspace.js';
 import { listWorkspaceTree } from '../tools/workspace.js';
-import type { AgentRuntimeAdapter, StageExecutionContext, StageExecutionResult } from './adapter.js';
+import type {
+  AgentRuntimeAdapter,
+  LeadTurnExecutionContext,
+  LeadTurnExecutionResult,
+  StageExecutionContext,
+  StageExecutionResult,
+} from './adapter.js';
 import {
   spawnCodexProcess,
   validateCodexHome,
@@ -11,15 +17,19 @@ import {
 
 function buildStagePrompt(ctx: StageExecutionContext): string {
   const treePreview = listWorkspaceTree(ctx.workspacePath, 45).join('\n') || '(empty directory)';
+  const ctxBlock = ctx.projectContextBlock?.trim() ? ctx.projectContextBlock.trim() : '';
 
   if (ctx.stageKey === 'reasoning') {
     return [
       'You are the Stage 1 REASONER subagent in a Multi-Agent Orchestration Office.',
       'Do NOT modify any files. Analyze the mission goal, edge cases, risks, and sub-questions for the Researcher.',
       `Workspace files (read-only snapshot):\n${treePreview}`,
+      ctxBlock,
       `User Mission:\n${ctx.prompt}`,
       'Return a clear, structured Markdown Reasoning Brief.',
-    ].join('\n\n');
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   if (ctx.stageKey === 'research') {
@@ -29,9 +39,12 @@ function buildStagePrompt(ctx: StageExecutionContext): string {
         'Do NOT modify any files. Answer the user directly and concisely by inspecting relevant workspace files read-only' +
           (ctx.webSearchEnabled ? ' and using web search when external facts or up-to-date docs help.' : '.'),
         `Workspace files (read-only snapshot):\n${treePreview}`,
+        ctxBlock,
         `User Question:\n${ctx.prompt}`,
         'Return a crisp, accurate Markdown answer directly addressing the user.',
-      ].join('\n\n');
+      ]
+        .filter(Boolean)
+        .join('\n\n');
     }
 
     return [
@@ -41,9 +54,12 @@ function buildStagePrompt(ctx: StageExecutionContext): string {
       ctx.priorOutputs.reasoning
         ? `Stage 1 Reasoning Brief:\n${ctx.priorOutputs.reasoning}`
         : `Workspace files (read-only snapshot):\n${treePreview}`,
+      ctxBlock,
       `User Mission:\n${ctx.prompt}`,
       'Return verified Research Findings with concrete technical references.',
-    ].join('\n\n');
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   if (ctx.stageKey === 'planning') {
@@ -51,20 +67,26 @@ function buildStagePrompt(ctx: StageExecutionContext): string {
       return [
         'You are the WRITING & SPEC PLANNER subagent (Research & Plan mode — read-only deliverable).',
         'Do NOT modify any files. Synthesize the research findings into a complete, standalone Markdown report, comparison, or technical specification.',
+        ctxBlock,
         `Research Findings:\n${ctx.priorOutputs.research ?? '(none)'}`,
         `User Mission:\n${ctx.prompt}`,
         'Return a well-structured Markdown report or plan ready for the user to read directly.',
-      ].join('\n\n');
+      ]
+        .filter(Boolean)
+        .join('\n\n');
     }
 
     return [
       'You are the Stage 3 WRITING & PLANNING subagent.',
       'Do NOT modify any files. Synthesize Stage 1 + Stage 2 into an explicit file-by-file Implementation Plan.',
+      ctxBlock,
       `Stage 1 Reasoning:\n${ctx.priorOutputs.reasoning ?? ''}`,
       `Stage 2 Research:\n${ctx.priorOutputs.research ?? ''}`,
       `User Mission:\n${ctx.prompt}`,
       'Return a crisp, actionable implementation plan listing exact relative paths to create or modify.',
-    ].join('\n\n');
+    ]
+      .filter(Boolean)
+      .join('\n\n');
   }
 
   // Stage 4 / Quick Edit: Code Drafting (read-only sandbox -> structured JSON diff proposal for Human Approval Gate)
@@ -75,11 +97,27 @@ function buildStagePrompt(ctx: StageExecutionContext): string {
       : 'You are the Stage 4 CODE DRAFTER subagent.',
     'Do NOT modify files directly on disk. Output a brief explanation followed by a fenced ```json block with this exact schema:',
     '{"edits":[{"relativePath":"path/to/file.ts","action":"create"|"modify"|"delete","rationale":"why","proposedContent":"full file content or null for delete"}]}',
+    ctxBlock,
     isQuickEdit
       ? `Workspace files (read-only snapshot):\n${treePreview}`
       : `Stage 3 Plan:\n${ctx.priorOutputs.planning ?? ''}`,
     ctx.revisionFeedback ? `Human Reviewer Revision Feedback:\n${ctx.revisionFeedback}` : '',
     `User Mission:\n${ctx.prompt}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
+function buildLeadTurnPrompt(ctx: LeadTurnExecutionContext): string {
+  const treePreview = listWorkspaceTree(ctx.workspacePath, 45).join('\n') || '(empty directory)';
+  return [
+    'You are Ciel, the continuous Lead Agent Overseer in Ciel Studio.',
+    'Maintain seamless project continuity using the Portable Project Context Pack below (even when the user switches subscription accounts).',
+    'Inspect workspace files strictly read-only. Never modify files directly; if file changes are needed, summarize what should change and invite the user to dispatch an edit or full workflow for Diff Review.',
+    `Workspace files (read-only snapshot):\n${treePreview}`,
+    ctx.projectContextBlock.trim(),
+    `Latest User Message:\n${ctx.prompt}`,
+    'Respond clearly and concisely in Markdown.',
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -163,30 +201,36 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
     this.spawnFn = options.spawnFn ?? spawnCodexProcess;
   }
 
-  async runStage(ctx: StageExecutionContext): Promise<StageExecutionResult> {
-    if (ctx.signal.aborted) {
-      throw new Error('Stage execution cancelled by user.');
+  private async executeCodexPrompt(params: {
+    prompt: string;
+    workspacePath: string;
+    profile: StageExecutionContext['profile'];
+    allowSearch: boolean;
+    signal: AbortSignal;
+    onChunk: (chunk: string) => void;
+    onToolActivity: (toolLabel: string) => void;
+  }): Promise<{ outputText: string; rateLimited?: boolean; cooldownMinutes?: number }> {
+    if (params.signal.aborted) {
+      throw new Error('Execution cancelled by user.');
     }
 
-    const codexHome = validateCodexHome(ctx.profile.codexHomeDir);
+    const codexHome = validateCodexHome(params.profile.codexHomeDir);
     const args: string[] = ['exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check'];
 
-    if (ctx.profile.model?.trim()) {
-      args.push('--model', validateModelName(ctx.profile.model));
+    if (params.profile.model?.trim()) {
+      args.push('--model', validateModelName(params.profile.model));
     }
-    if (ctx.stageKey === 'research' && ctx.webSearchEnabled) {
+    if (params.allowSearch) {
       args.push('--search');
     }
     // Pass prompt via stdin ('-') rather than CLI args to avoid command-line quoting/length risks
     args.push('-');
 
-    const prompt = buildStagePrompt(ctx);
-
-    return new Promise<StageExecutionResult>((resolve, reject) => {
+    return new Promise((resolve, reject) => {
       let child;
       try {
         child = this.spawnFn(args, {
-          cwd: ctx.workspacePath,
+          cwd: params.workspacePath,
           env: { ...process.env, CODEX_HOME: codexHome },
           stdio: ['pipe', 'pipe', 'pipe'],
           windowsHide: true,
@@ -204,7 +248,7 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
       let settled = false;
 
       const cleanup = () => {
-        ctx.signal.removeEventListener('abort', onAbort);
+        params.signal.removeEventListener('abort', onAbort);
       };
 
       const finishReject = (err: Error) => {
@@ -214,7 +258,7 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
         reject(err);
       };
 
-      const finishResolve = (res: StageExecutionResult) => {
+      const finishResolve = (res: { outputText: string; rateLimited?: boolean; cooldownMinutes?: number }) => {
         if (settled) return;
         settled = true;
         cleanup();
@@ -232,9 +276,9 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
         } catch {
           // Ignore kill errors
         }
-        finishReject(new Error('Stage execution cancelled by user.'));
+        finishReject(new Error('Execution cancelled by user.'));
       };
-      ctx.signal.addEventListener('abort', onAbort, { once: true });
+      params.signal.addEventListener('abort', onAbort, { once: true });
 
       child.stdout?.on('data', (chunk: Buffer) => {
         lineBuf += chunk.toString('utf8');
@@ -243,10 +287,10 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
         for (const line of lines) {
           const parsed = parseCodexJsonlLine(line);
           if (parsed.rateLimited) rateLimited = true;
-          if (parsed.toolLabel) ctx.onToolActivity(parsed.toolLabel);
+          if (parsed.toolLabel) params.onToolActivity(parsed.toolLabel);
           if (parsed.textDelta) {
             fullOutput += parsed.textDelta;
-            ctx.onChunk(parsed.textDelta);
+            params.onChunk(parsed.textDelta);
           }
         }
       });
@@ -269,7 +313,7 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
           if (parsed.rateLimited) rateLimited = true;
           if (parsed.textDelta) {
             fullOutput += parsed.textDelta;
-            ctx.onChunk(parsed.textDelta);
+            params.onChunk(parsed.textDelta);
           }
         }
 
@@ -286,22 +330,52 @@ export class CodexCliAdapter implements AgentRuntimeAdapter {
           finishReject(
             new Error(
               stderrBuf.trim().slice(-320) ||
-                `Codex CLI exited with code ${code}. Verify login status for ${ctx.profile.label}.`,
+                `Codex CLI exited with code ${code}. Verify login status for ${params.profile.label}.`,
             ),
           );
           return;
         }
 
-        const proposedEdits = ctx.stageKey === 'code_draft' ? extractProposedEdits(fullOutput) : undefined;
-        finishResolve({ outputText: fullOutput.trim(), proposedEdits });
+        finishResolve({ outputText: fullOutput.trim() });
       });
 
       if (child.stdin) {
         child.stdin.on('error', () => {
           // Process exited before consuming full stdin; exit/error handlers report outcome.
         });
-        child.stdin.end(prompt, 'utf8');
+        child.stdin.end(params.prompt, 'utf8');
       }
+    });
+  }
+
+  async runStage(ctx: StageExecutionContext): Promise<StageExecutionResult> {
+    const prompt = buildStagePrompt(ctx);
+    const res = await this.executeCodexPrompt({
+      prompt,
+      workspacePath: ctx.workspacePath,
+      profile: ctx.profile,
+      allowSearch: ctx.stageKey === 'research' && ctx.webSearchEnabled,
+      signal: ctx.signal,
+      onChunk: ctx.onChunk,
+      onToolActivity: ctx.onToolActivity,
+    });
+    if (res.rateLimited) {
+      return res;
+    }
+    const proposedEdits = ctx.stageKey === 'code_draft' ? extractProposedEdits(res.outputText) : undefined;
+    return { outputText: res.outputText, proposedEdits };
+  }
+
+  async runLeadTurn(ctx: LeadTurnExecutionContext): Promise<LeadTurnExecutionResult> {
+    const prompt = buildLeadTurnPrompt(ctx);
+    return this.executeCodexPrompt({
+      prompt,
+      workspacePath: ctx.workspacePath,
+      profile: ctx.profile,
+      allowSearch: ctx.webSearchEnabled,
+      signal: ctx.signal,
+      onChunk: ctx.onChunk,
+      onToolActivity: ctx.onToolActivity,
     });
   }
 }

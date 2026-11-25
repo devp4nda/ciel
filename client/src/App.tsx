@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   Archive,
   Clock,
   Compass,
+  MessageSquare,
   Moon,
   Presentation,
   Rocket,
@@ -29,6 +30,9 @@ import {
   type Mission,
   type OfficeEvent,
   type OfficePacketEvent,
+  type Project,
+  type ProjectDetailResponse,
+  type ProjectMessage,
   type RuntimeMode,
   type WorkflowMode,
 } from '@mao/shared';
@@ -40,6 +44,7 @@ import { ApprovalGateModal } from './components/ApprovalGateModal';
 import { ArchiveOverlay } from './components/ArchiveOverlay';
 import { FeedOverlay } from './components/FeedOverlay';
 import { MissionComposer } from './components/MissionComposer';
+import { ProjectLeadDesk, type DeskLayoutMode } from './components/ProjectLeadDesk';
 import { ToolsOverlay } from './components/ToolsOverlay';
 import { WhiteboardOverlay } from './components/WhiteboardOverlay';
 import { PixelOfficeCanvas } from './office/PixelOfficeCanvas';
@@ -81,6 +86,18 @@ export default function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [profiles, setProfiles] = useState<AccountProfile[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(() =>
+    localStorage.getItem('ciel-active-project-id'),
+  );
+  const activeProjectIdRef = useRef<string | null>(activeProjectId);
+  const [projectDetail, setProjectDetail] = useState<ProjectDetailResponse | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [deskLayout, setDeskLayout] = useState<DeskLayoutMode>(() => {
+    const saved = localStorage.getItem('ciel-desk-layout');
+    return saved === 'split' || saved === 'focus' || saved === 'studio' ? saved : 'studio';
+  });
+  const [accountSwitchNotice, setAccountSwitchNotice] = useState<string | null>(null);
   const [activeMission, setActiveMission] = useState<Mission | null>(null);
   const [completedMissionsCount, setCompletedMissionsCount] = useState(0);
   const [feed, setFeed] = useState<FeedEntry[]>([]);
@@ -133,6 +150,35 @@ export default function App() {
     localStorage.setItem('ciel-workflow-mode', workflowMode);
   }, [workflowMode]);
 
+  useEffect(() => {
+    localStorage.setItem('ciel-desk-layout', deskLayout);
+  }, [deskLayout]);
+
+  useEffect(() => {
+    activeProjectIdRef.current = activeProjectId;
+    if (activeProjectId) {
+      localStorage.setItem('ciel-active-project-id', activeProjectId);
+    }
+  }, [activeProjectId]);
+
+  const loadProjectDetail = useCallback(async (projectId: string) => {
+    setDetailLoading(true);
+    try {
+      const detail = await officeApi.getProjectDetail(projectId);
+      setProjectDetail(detail);
+      setWorkspacePath(detail.project.workspacePath);
+    } catch {
+      // Handled gracefully if project was deleted
+    } finally {
+      setDetailLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeProjectId) return;
+    void loadProjectDetail(activeProjectId);
+  }, [activeProjectId, loadProjectDetail]);
+
   const triagePreview = useMemo(() => classifyPrompt(prompt, workflowMode), [prompt, workflowMode]);
   const triagePreviewMeta = WORKFLOW_MODE_META[triagePreview.resolvedMode];
 
@@ -173,7 +219,8 @@ export default function App() {
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
 
       const k = e.key.toLowerCase();
-      if (k === 'm') openRoom(openStation === 'reception' ? null : 'reception');
+      if (k === 'c') setDeskLayout((cur) => (cur === 'studio' ? 'split' : 'studio'));
+      else if (k === 'm') openRoom(openStation === 'reception' ? null : 'reception');
       else if (k === 'a') openRoom(openStation === 'accounts' ? null : 'accounts');
       else if (k === 'w') openRoom(openStation === 'whiteboard' ? null : 'whiteboard');
       else if (k === 'g') openRoom(openStation === 'gate' ? null : 'gate');
@@ -200,6 +247,14 @@ export default function App() {
         if (!mounted) return;
         setWorkspacePath((prev) => prev || health.defaultWorkspacePath);
         setProfiles(snap.profiles);
+        setProjects(snap.projects);
+        if (snap.projects.length > 0) {
+          const savedId = localStorage.getItem('ciel-active-project-id');
+          const resolvedId = snap.projects.some((p) => p.id === savedId) ? savedId! : snap.projects[0].id;
+          setActiveProjectId(resolvedId);
+          const chosen = snap.projects.find((p) => p.id === resolvedId);
+          if (chosen) setWorkspacePath(chosen.workspacePath);
+        }
         setActiveMission(snap.activeMission);
         setCompletedMissionsCount(snap.completedMissionsCount);
         setFeed(snap.feed);
@@ -220,11 +275,62 @@ export default function App() {
         if (event.type === 'snapshot') {
           setWorkspacePath((prev) => prev || event.snapshot.defaultWorkspacePath);
           setProfiles(event.snapshot.profiles);
+          setProjects(event.snapshot.projects);
+          if (event.snapshot.projects.length > 0 && !activeProjectIdRef.current) {
+            setActiveProjectId(event.snapshot.projects[0].id);
+          }
           setActiveMission(event.snapshot.activeMission);
           setCompletedMissionsCount(event.snapshot.completedMissionsCount);
           setFeed(event.snapshot.feed);
         } else if (event.type === 'profiles.updated') {
           setProfiles(event.profiles);
+        } else if (event.type === 'project.updated') {
+          setProjects((prev) => {
+            const exists = prev.some((p) => p.id === event.project.id);
+            const next = exists
+              ? prev.map((p) => (p.id === event.project.id ? event.project : p))
+              : [event.project, ...prev];
+            return next;
+          });
+          if (activeProjectIdRef.current === event.project.id) {
+            void loadProjectDetail(event.project.id);
+          }
+        } else if (event.type === 'project.deleted') {
+          setProjects((prev) => {
+            const next = prev.filter((p) => p.id !== event.projectId);
+            if (activeProjectIdRef.current === event.projectId && next.length > 0) {
+              setActiveProjectId(next[0].id);
+            }
+            return next;
+          });
+        } else if (event.type === 'project.message') {
+          if (activeProjectIdRef.current === event.projectId) {
+            setProjectDetail((prev) => {
+              if (!prev || prev.project.id !== event.projectId) return prev;
+              const upsert = (list: ProjectMessage[], item: ProjectMessage) => {
+                const idx = list.findIndex((m) => m.id === item.id);
+                if (idx >= 0) {
+                  const copy = [...list];
+                  copy[idx] = item;
+                  return copy;
+                }
+                return [...list, item];
+              };
+              return { ...prev, messages: upsert(prev.messages, event.message) };
+            });
+          }
+        } else if (event.type === 'project.stream') {
+          if (activeProjectIdRef.current === event.projectId) {
+            setProjectDetail((prev) => {
+              if (!prev || prev.project.id !== event.projectId) return prev;
+              return {
+                ...prev,
+                messages: prev.messages.map((m) =>
+                  m.id === event.messageId ? { ...m, content: m.content + event.chunk } : m,
+                ),
+              };
+            });
+          }
         } else if (event.type === 'mission.updated') {
           setActiveMission(event.mission);
           if (event.mission.status === 'completed') {
@@ -269,6 +375,7 @@ export default function App() {
     setDismissedResultId(null);
     studioSound.playClick();
     const created = await officeApi.startMission({
+      projectId: activeProjectId,
       prompt: prompt.trim(),
       workspacePath: workspacePath.trim(),
       runtimeMode,
@@ -410,6 +517,22 @@ export default function App() {
                 : activeAccount?.authStatus === 'authenticated'
                 ? `${activeAccount.usageWindowPercentLeft}%`
                 : 'Demo'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDeskLayout((cur) => (cur === 'studio' ? 'split' : 'studio'))}
+            title="Toggle Ciel Project Lead Desk [C]"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
+              deskLayout !== 'studio'
+                ? 'border-cyan-500 bg-cyan-600 text-white'
+                : 'border-[var(--surface-border)] bg-[var(--surface-bg)] text-[var(--text-main)] hover:border-cyan-500'
+            }`}
+          >
+            <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate max-w-[130px]">
+              {projects.find((p) => p.id === activeProjectId)?.name ?? 'Lead Desk'}
             </span>
           </button>
         </div>
@@ -574,6 +697,98 @@ export default function App() {
           </button>
         </nav>
       </header>
+
+      {/* 2b. Account-Switch Context Continuity Confirmation */}
+      {accountSwitchNotice && (
+        <div
+          role="status"
+          className="pixel-pill fixed left-1/2 top-14 z-30 -translate-x-1/2 flex items-center gap-2 rounded-xl border-emerald-500/60 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-medium text-[var(--text-main)]"
+        >
+          <span>{accountSwitchNotice}</span>
+          <button
+            type="button"
+            onClick={() => setAccountSwitchNotice(null)}
+            aria-label="Dismiss account switch notice"
+            className="rounded px-1 text-[var(--text-muted)] hover:text-[var(--text-main)] cursor-pointer"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* 2c. Continuous Project Lead Desk (Studio | Split | Focus) */}
+      <ProjectLeadDesk
+        layout={deskLayout}
+        onChangeLayout={setDeskLayout}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        projectDetail={projectDetail}
+        detailLoading={detailLoading}
+        onSelectProject={(id) => {
+          setActiveProjectId(id);
+          const proj = projects.find((p) => p.id === id);
+          if (proj) setWorkspacePath(proj.workspacePath);
+        }}
+        onCreateProject={async (req) => {
+          const created = await officeApi.createProject(req);
+          setProjects((prev) => [created, ...prev.filter((p) => p.id !== created.id)]);
+          setActiveProjectId(created.id);
+          setWorkspacePath(created.workspacePath);
+        }}
+        onDeleteProject={async (id) => {
+          const res = await officeApi.deleteProject(id);
+          setProjects(res.remainingProjects);
+          if (res.remainingProjects.length > 0) {
+            setActiveProjectId(res.remainingProjects[0].id);
+            setWorkspacePath(res.remainingProjects[0].workspacePath);
+          }
+        }}
+        onSaveContext={async (id, patch) => {
+          const updated = await officeApi.updateProjectContext(id, patch);
+          setProjectDetail((prev) =>
+            prev && prev.project.id === id
+              ? { ...prev, project: updated.project, contextPreview: updated.contextPreview }
+              : prev,
+          );
+        }}
+        onSendMessage={async (projId, content, mode, rtMode, search) => {
+          const res = await officeApi.sendProjectMessage(projId, {
+            content,
+            leadMode: mode,
+            runtimeMode: rtMode,
+            webSearchEnabled: search,
+          });
+          if (res.mission) setActiveMission(res.mission);
+          setProjectDetail((prev) => {
+            if (!prev || prev.project.id !== projId) return prev;
+            const upsert = (list: ProjectMessage[], item: ProjectMessage) => {
+              const idx = list.findIndex((m) => m.id === item.id);
+              if (idx >= 0) {
+                const copy = [...list];
+                copy[idx] = item;
+                return copy;
+              }
+              return [...list, item];
+            };
+            let nextMsgs = upsert(prev.messages, res.userMessage);
+            nextMsgs = upsert(nextMsgs, res.assistantMessage);
+            return { ...prev, messages: nextMsgs };
+          });
+        }}
+        onCancelTurn={async (projId) => {
+          await officeApi.cancelProjectTurn(projId);
+        }}
+        onValidateWorkspace={(dir) => officeApi.validateWorkspace(dir)}
+        activeAccount={activeAccount}
+        activeMission={activeMission}
+        runtimeMode={runtimeMode}
+        onRuntimeModeChange={setRuntimeMode}
+        webSearchEnabled={webSearchEnabled}
+        onWebSearchChange={setWebSearchEnabled}
+        onOpenAccounts={() => openRoom('accounts')}
+        onOpenGate={() => openRoom('gate')}
+        onOpenWhiteboard={() => openRoom('whiteboard')}
+      />
 
       {/* 3. Bottom-Center Floating Action & Recovery Dock */}
       <div className="pointer-events-none fixed bottom-3 left-4 right-4 z-20 flex flex-col items-center gap-2">
@@ -755,7 +970,14 @@ export default function App() {
           activeMission={activeMission}
           onClose={() => setOpenStation(null)}
           onActivate={async (id) => {
-            await officeApi.activateProfile(id);
+            const activated = await officeApi.activateProfile(id);
+            const activeProjName = projects.find((p) => p.id === activeProjectId)?.name;
+            setAccountSwitchNotice(
+              activeProjName
+                ? `Switched to ${activated.label} — "${activeProjName}" Context Pack preserved.`
+                : `Switched to ${activated.label} — active project context preserved.`,
+            );
+            setTimeout(() => setAccountSwitchNotice(null), 5000);
           }}
           onResumeAfterLimit={async (missionId) => {
             const updated = await officeApi.resumeMissionAfterLimit(missionId);

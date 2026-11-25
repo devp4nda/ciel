@@ -12,6 +12,7 @@ import {
   type SubagentInstance,
 } from '@mao/shared';
 import type { OfficeStore, WriteBatchRecord } from '../db/store.js';
+import { buildProjectContextPack } from '../context/contextPack.js';
 import type { OfficeEventBus } from '../events/bus.js';
 import type { AgentRuntimeAdapter } from '../runtimes/adapter.js';
 import {
@@ -49,6 +50,7 @@ export class PipelineOrchestrator {
   private abortController: AbortController | null = null;
   private pauseRequested = false;
   private pauseResolvers: Array<() => void> = [];
+  private missionSettledListener: ((mission: Mission) => void) | null = null;
 
   constructor(
     private store: OfficeStore,
@@ -57,6 +59,19 @@ export class PipelineOrchestrator {
     private writeHooks?: BatchWriteHooks,
   ) {
     this.activeMission = this.store.getLatestMission();
+  }
+
+  setMissionSettledListener(listener: (mission: Mission) => void): void {
+    this.missionSettledListener = listener;
+  }
+
+  private notifySettled(mission: Mission): void {
+    if (!this.missionSettledListener) return;
+    try {
+      this.missionSettledListener(mission);
+    } catch {
+      // Keep orchestrator resilient against observer errors
+    }
   }
 
   getActiveMission(): Mission | null {
@@ -144,6 +159,7 @@ export class PipelineOrchestrator {
 
     const mission: Mission = {
       id: missionId,
+      projectId: req.projectId ?? null,
       title,
       prompt,
       workspacePath: wsCheck.resolved,
@@ -251,6 +267,18 @@ export class PipelineOrchestrator {
           if (s.status === 'completed' && s.output) priorOutputs[s.stageKey] = s.output;
         }
 
+        let projectContextBlock: string | undefined;
+        if (mission.projectId) {
+          const project = this.store.getProject(mission.projectId);
+          if (project) {
+            projectContextBlock = buildProjectContextPack({
+              project,
+              recentMessages: this.store.listProjectMessages(project.id, 30),
+              recentMissions: this.store.listProjectMissions(project.id, 10).filter((m) => m.id !== mission.id),
+            });
+          }
+        }
+
         const result = await adapter.runStage({
           missionId: mission.id,
           prompt: mission.prompt,
@@ -260,6 +288,7 @@ export class PipelineOrchestrator {
           profile: activeAccount,
           webSearchEnabled: mission.webSearchEnabled,
           priorOutputs,
+          projectContextBlock,
           revisionFeedback: stageKey === 'code_draft' ? revisionFeedback : undefined,
           signal,
           onChunk: (chunk) => {
@@ -295,6 +324,7 @@ export class PipelineOrchestrator {
           mission.limitNotice = `${activeAccount.label} reached its ChatGPT Plus usage limit during ${meta.label}. Completed stages are saved — once ${activeAccount.label}'s limit window resets, click Resume Mission to continue from ${meta.label}.`;
           this.persistAndEmit(mission);
           this.bus.emitFeed('USAGE LIMIT', mission.limitNotice, 'accounts', 'warning');
+          this.notifySettled(mission);
           return;
         }
 
@@ -335,6 +365,7 @@ export class PipelineOrchestrator {
           'whiteboard',
           'success',
         );
+        this.notifySettled(mission);
         return;
       }
 
@@ -352,6 +383,7 @@ export class PipelineOrchestrator {
       this.bus.emitPacket(prevNodeId, 'gate', 'approval', `${mission.stagedChanges.length} staged diffs`);
       this.persistAndEmit(mission);
       this.bus.emitFeed('APPROVAL GATE', reviewLabel, 'gate', 'warning');
+      this.notifySettled(mission);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const cancelled = signal.aborted || /cancelled/i.test(msg);
@@ -368,6 +400,7 @@ export class PipelineOrchestrator {
       mission.status = cancelled ? 'cancelled' : 'failed';
       this.persistAndEmit(mission);
       this.bus.emitFeed('CIEL', msg, 'reception', cancelled ? 'warning' : 'error');
+      this.notifySettled(mission);
     }
   }
 
@@ -628,6 +661,7 @@ export class PipelineOrchestrator {
       'gate',
       'success',
     );
+    this.notifySettled(mission);
     return mission;
   }
 

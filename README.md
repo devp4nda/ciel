@@ -2,13 +2,15 @@
 
 **Ciel** is a local-first **Windows Desktop Application (Electron `.exe`)** styled in a **Stardew Valley × Kairosoft (Isometric 2.5D)** 16-bit living studio aesthetic (defaulting to **Daytime Cozy Studio**, with 1-click **Day / Night / Sunset / Auto Clock** daylight cycling and optional muteable **16-bit Studio SFX `[S]`**).
 
-Ciel uses **one active ChatGPT Plus profile at a time** (via OpenAI's official `@openai/codex` CLI launched directly without a shell and isolated `CODEX_HOME` profiles). If your active profile hits its usage limit mid-mission, Ciel preserves completed stages and pauses cleanly (`paused_limit`) so you can resume on that same profile once its usage window resets (while manual profile switching stays available separately under Profiles `[A]`).
+Ciel is a local-first **Project Context + Account-Switchable Lead Delegation Hub** packaged as a **Windows Desktop Application (Electron `.exe`)** in a **Stardew Valley × Kairosoft (Isometric 2.5D)** 16-bit living studio aesthetic.
 
-## Ciel Smart Triage & Workflow Modes
+Ciel uses **one active ChatGPT Plus profile at a time** (via OpenAI's official `@openai/codex` CLI launched directly without a shell and isolated `CODEX_HOME` profiles) while storing every project's **Portable Context Pack** (Summary, Key Decisions, Active Goals, Delegated Task Digests, and Lead Chat history) locally in SQLite so switching accounts preserves project continuity.
 
-By default, **Ciel Auto** inspects every prompt locally (instantaneously, using **zero** extra ChatGPT Plus quota) and routes it to the right pipeline size — or you can manually override the mode in the bottom dispatch bar or Reception Desk `[M]`:
+## Project Lead Desk `[C]` & Smart Triage
 
-- **`Auto (Ciel)`** *(default)* — Automatically picks the best mode below and shows a live route preview as you type.
+- **Ciel Project Lead Desk `[C]`** *(Studio | Split | Focus layout)* — Create named **Projects** bound to local folders, talk directly with Ciel, inspect/edit the **Portable Context Pack** carried across account switches, or delegate tasks into the 2.5D studio rooms.
+- **`Auto (Ciel)`** *(default)* — Automatically picks direct chat or the right pipeline below and shows a live route preview as you type.
+- **`Direct Chat`** — Continuous conversational turns with Ciel using your Project Context Pack (read-only).
 - **`Quick Ask` *(1 stage)*** — Direct read-only answer in Research Lab (skips Reasoning, Planning, Code Drafting, and Diff Review).
 - **`Quick Edit` *(1 stage + diff review)*** — Routes directly to Engineering Bay, then pauses for lightweight per-file diff review (`Approve & Write`, `Request Revision`, or `Discard All (0)`) before writing atomically with conflict-checked Undo backup.
 - **`Research & Plan` *(2 stages)*** — Runs Research Lab + Strategy Planning to deliver a standalone specification or report without touching disk.
@@ -27,6 +29,7 @@ Persistent app data (SQLite DB, isolated `CODEX_HOME` profiles, and default sand
 
 ## Developer Documentation
 
+- **[Product Vision & Roadmap](docs/VISION.md)** — Pivoted "Project Context + Account-Switchable Lead Delegation Hub" roadmap across Milestones 1–3.
 - **[Architecture Guide](docs/ARCHITECTURE.md)** — Monorepo layout, Ciel Smart Triage rules, SQLite/WebSocket APIs, atomic file batching, and the 2.5D isometric engine.
 - **[Security & Audit Guide](docs/SECURITY.md)** — No-shell Codex launcher + `stdin` prompts, loopback Bearer/WS auth, fail-closed approvals, Undo conflict checks, `npm audit`, and packaged CI verification.
 - **[Development Guide](docs/DEVELOPMENT.md)** — Local setup, npm scripts, Vitest suite, `esbuild` desktop bundling, Windows packaging, and GitHub Actions CI.

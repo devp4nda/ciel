@@ -7,6 +7,8 @@ import type {
   OfficePacketEvent,
   OfficeSnapshot,
   PacketKind,
+  Project,
+  ProjectMessage,
 } from '@mao/shared';
 import type { OfficeStore } from '../db/store.js';
 
@@ -45,6 +47,22 @@ export class OfficeEventBus {
 
   emitStream(missionId: string, agentId: string, chunk: string, tokensEstimated: number): void {
     this.broadcast({ type: 'agent.stream', missionId, agentId, chunk, tokensEstimated });
+  }
+
+  emitProjectUpdated(project: Project): void {
+    this.broadcast({ type: 'project.updated', project });
+  }
+
+  emitProjectDeleted(projectId: string): void {
+    this.broadcast({ type: 'project.deleted', projectId });
+  }
+
+  emitProjectMessage(projectId: string, message: ProjectMessage): void {
+    this.broadcast({ type: 'project.message', projectId, message });
+  }
+
+  emitProjectStream(projectId: string, messageId: string, chunk: string): void {
+    this.broadcast({ type: 'project.stream', projectId, messageId, chunk });
   }
 
   emitPacket(fromNodeId: string, toNodeId: string, kind: PacketKind, label: string): OfficePacketEvent {
@@ -86,6 +104,7 @@ export class OfficeEventBus {
       defaultWorkspacePath: this.defaultWorkspacePath,
       profiles,
       activeProfileId: active?.id ?? null,
+      projects: this.store.listProjects(),
       activeMission: activeMission ?? this.store.getLatestMission(),
       recentMissions: this.store.listRecentMissions(20),
       completedMissionsCount: this.store.countCompletedMissions(),

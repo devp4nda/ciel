@@ -6,13 +6,18 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import type {
   ApprovalDecisionRequest,
   CreateProfileRequest,
+  CreateProjectRequest,
   OfficeEvent,
   PipelineStageKey,
+  SendProjectMessageRequest,
   StartMissionRequest,
+  UpdateProjectContextRequest,
+  UpdateProjectRequest,
 } from '@mao/shared';
 import { OfficeStore } from './db/store.js';
 import { OfficeEventBus } from './events/bus.js';
 import { PipelineOrchestrator } from './orchestrator/pipeline.js';
+import { ProjectManager } from './orchestrator/projectManager.js';
 import {
   CodexProfileManager,
   createDefaultCommandRunner,
@@ -55,6 +60,7 @@ export interface OfficeAppContext {
   issueSessionToken: () => { token: string; expiresAt: string };
   profileManager: CodexProfileManager;
   orchestrator: PipelineOrchestrator;
+  projectManager: ProjectManager;
   closeAll: () => Promise<void>;
 }
 
@@ -70,6 +76,7 @@ function hasUrlTokenParam(rawUrl: string): boolean {
 export async function createOfficeServer(options: ServerOptions): Promise<OfficeAppContext> {
   const defaultWorkspacePath = path.resolve(options.defaultWorkspacePath);
   const store = new OfficeStore({ dbPath: options.dbPath, dataDir: options.dataDir });
+  store.ensureDefaultProject(defaultWorkspacePath);
   const runner = options.commandRunner ?? createDefaultCommandRunner(options.codexExecutable);
 
   const bus = new OfficeEventBus(store, defaultWorkspacePath);
@@ -83,20 +90,18 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
     options.codexSpawnFn,
     options.codexExecutable,
   );
-  const orchestrator = new PipelineOrchestrator(
-    store,
-    bus,
-    {
-      codex:
-        options.adaptersOverride?.codex ??
-        new CodexCliAdapter({
-          codexExecutable: options.codexExecutable,
-          spawnFn: options.codexSpawnFn,
-        }),
-      mock: options.adaptersOverride?.mock ?? new MockSimulationAdapter(options.mockStepDelayMs ?? 260),
-    },
-    options.writeHooks,
-  );
+  const adapters: Record<'codex' | 'mock', AgentRuntimeAdapter> = {
+    codex:
+      options.adaptersOverride?.codex ??
+      new CodexCliAdapter({
+        codexExecutable: options.codexExecutable,
+        spawnFn: options.codexSpawnFn,
+      }),
+    mock: options.adaptersOverride?.mock ?? new MockSimulationAdapter(options.mockStepDelayMs ?? 260),
+  };
+  const orchestrator = new PipelineOrchestrator(store, bus, adapters, options.writeHooks);
+  const projectManager = new ProjectManager(store, bus, orchestrator, adapters);
+  orchestrator.setMissionSettledListener((m) => projectManager.handleMissionSettled(m));
 
   const app = Fastify({ logger: false });
 
@@ -115,7 +120,7 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
       }
       cb(null, policy.isOriginAllowed(origin));
     },
-    methods: ['GET', 'POST', 'PATCH', 'OPTIONS'],
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Authorization', 'Content-Type', 'X-Ciel-Client'],
   });
   await app.register(websocket);
@@ -248,6 +253,77 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
       return await profileManager.disconnect(id);
     } catch (err) {
       return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Projects, Portable Context Pack & Continuous Ciel Lead Chat
+  app.get('/api/projects', async () => projectManager.listProjects());
+
+  app.post('/api/projects', async (req, reply) => {
+    try {
+      const created = projectManager.createProject(req.body as CreateProjectRequest);
+      return reply.code(201).send(created);
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/projects/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return projectManager.getProjectDetail(id);
+    } catch (err) {
+      return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.patch('/api/projects/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return projectManager.updateProject(id, req.body as UpdateProjectRequest);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return reply.code(/not found/i.test(msg) ? 404 : 400).send({ error: msg });
+    }
+  });
+
+  app.patch('/api/projects/:id/context', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return projectManager.updateProjectContext(id, req.body as UpdateProjectContextRequest);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return reply.code(/not found/i.test(msg) ? 404 : 400).send({ error: msg });
+    }
+  });
+
+  app.delete('/api/projects/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return projectManager.deleteProject(id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return reply.code(/not found/i.test(msg) ? 404 : 400).send({ error: msg });
+    }
+  });
+
+  app.post('/api/projects/:id/messages', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      const result = await projectManager.sendMessage(id, req.body as SendProjectMessageRequest);
+      return reply.code(201).send(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return reply.code(/not found/i.test(msg) ? 404 : 400).send({ error: msg });
+    }
+  });
+
+  app.post('/api/projects/:id/cancel', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    try {
+      return projectManager.cancelTurn(id);
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -453,6 +529,7 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
   }
 
   const closeAll = async () => {
+    projectManager.dispose();
     profileManager.dispose();
     await app.close();
     store.close();
@@ -467,6 +544,7 @@ export async function createOfficeServer(options: ServerOptions): Promise<Office
     issueSessionToken: () => auth.issueToken(),
     profileManager,
     orchestrator,
+    projectManager,
     closeAll,
   };
 }
