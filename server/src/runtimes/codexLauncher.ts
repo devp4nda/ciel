@@ -16,6 +16,7 @@ export interface CodexCommandResult {
 export interface TrustedCodexCommand {
   command: string;
   prefixArgs: string[];
+  extraEnv?: Record<string, string>;
 }
 
 export interface CodexSpawnOptions {
@@ -76,7 +77,11 @@ function resolveExplicitExecutable(candidatePath: string): TrustedCodexCommand {
     throw new Error(`Refusing to execute shell wrapper script directly: ${realTarget}`);
   }
   if (SCRIPT_EXTS.has(ext)) {
-    return { command: process.execPath, prefixArgs: [realTarget] };
+    return {
+      command: process.execPath,
+      prefixArgs: [realTarget],
+      extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
+    };
   }
   return { command: realTarget, prefixArgs: [] };
 }
@@ -156,7 +161,11 @@ export function resolveTrustedCodexCommand(options?: {
       if (fs.existsSync(cmdCandidate) && fs.statSync(cmdCandidate).isFile()) {
         const jsTarget = resolveNpmCmdShimTarget(cmdCandidate);
         if (jsTarget) {
-          return { command: process.execPath, prefixArgs: [jsTarget] };
+          return {
+            command: process.execPath,
+            prefixArgs: [jsTarget],
+            extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
+          };
         }
       }
     }
@@ -166,7 +175,11 @@ export function resolveTrustedCodexCommand(options?: {
       if (fs.existsSync(binCandidate) && fs.statSync(binCandidate).isFile()) {
         const real = fs.realpathSync(binCandidate);
         if (SCRIPT_EXTS.has(path.extname(real).toLowerCase())) {
-          return { command: process.execPath, prefixArgs: [real] };
+          return {
+            command: process.execPath,
+            prefixArgs: [real],
+            extraEnv: { ELECTRON_RUN_AS_NODE: '1' },
+          };
         }
         return { command: real, prefixArgs: [] };
       }
@@ -186,7 +199,7 @@ export function spawnCodexProcess(args: string[], options: CodexSpawnOptions = {
 
   return spawn(resolved.command, [...resolved.prefixArgs, ...args], {
     cwd: options.cwd,
-    env: options.env ?? process.env,
+    env: { ...(options.env ?? process.env), ...(resolved.extraEnv ?? {}) },
     stdio: options.stdio ?? ['pipe', 'pipe', 'pipe'],
     shell: false,
     windowsHide: options.windowsHide ?? true,
@@ -209,7 +222,7 @@ export async function runCodexCommand(
     });
     const { stdout, stderr } = await execFileAsync(resolved.command, [...resolved.prefixArgs, ...args], {
       cwd: options.cwd,
-      env: options.env ?? process.env,
+      env: { ...(options.env ?? process.env), ...(resolved.extraEnv ?? {}) },
       timeout: options.timeoutMs ?? 8000,
       windowsHide: true,
       shell: false,

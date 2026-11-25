@@ -78,6 +78,9 @@ async function startDesktopApp() {
   const appUrl = address.startsWith('http') ? address : `http://127.0.0.1:${address}`;
   expectedAppOrigin = new URL(appUrl).origin;
 
+  // Reconcile cached SQLite profile statuses against real `codex login status` on startup
+  void serverCtx.profileManager.refreshAllStatuses().catch(() => {});
+
   ipcMain.handle('office:get-session-token', (event) => {
     assertTrustedIpcSender(event);
     if (!serverCtx) {

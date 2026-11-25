@@ -64,6 +64,16 @@ describe('secure Windows Codex launch, isolated CODEX_HOME profiles, and parsing
     expect(p2.authStatus).toBe('unauthenticated');
     expect(p2.isActive).toBe(false);
 
+    // Reject false-positive exit-0 output that lacks positive Codex sign-in confirmation
+    const noisyMgr = new CodexProfileManager(store, bus, async () => ({
+      ok: true,
+      stdout: '',
+      stderr: '[8244:1125/172546.124:ERROR:net\\disk_cache\\cache_util_win.cc:25] Unable to move cache',
+    }));
+    const checkedNoisy = await noisyMgr.refreshAuthStatus('plus-1');
+    expect(checkedNoisy.authStatus).toBe('unauthenticated');
+    expect(checkedNoisy.accountHint).toBeNull();
+
     // Switching active profile keeps strictly one active at a time
     mgr.setActive('plus-2');
     expect(store.getProfile('plus-1')!.isActive).toBe(false);
@@ -97,10 +107,17 @@ describe('secure Windows Codex launch, isolated CODEX_HOME profiles, and parsing
     // Reject explicit .cmd path passed directly as CIEL_CODEX_PATH
     expect(() => resolveTrustedCodexCommand({ explicitPath: cmdShim })).toThrow(/Refusing to execute shell wrapper/i);
 
-    // Explicit JS test double resolves via node execPath cleanly
+    // Explicit JS test double resolves via node execPath cleanly with ELECTRON_RUN_AS_NODE=1
     const resolvedDouble = resolveTrustedCodexCommand({ explicitPath: CODEX_TEST_DOUBLE });
     expect(resolvedDouble.command).toBe(process.execPath);
     expect(resolvedDouble.prefixArgs).toEqual([fs.realpathSync(CODEX_TEST_DOUBLE)]);
+    expect(resolvedDouble.extraEnv).toEqual({ ELECTRON_RUN_AS_NODE: '1' });
+
+    // PATH-resolved npm .cmd shim also injects ELECTRON_RUN_AS_NODE=1 for packaged Electron
+    const resolvedViaPath = resolveTrustedCodexCommand({ env: { PATH: fakeNpmBin } });
+    expect(resolvedViaPath.command).toBe(process.execPath);
+    expect(resolvedViaPath.prefixArgs).toEqual([fs.realpathSync(realJs)]);
+    expect(resolvedViaPath.extraEnv).toEqual({ ELECTRON_RUN_AS_NODE: '1' });
   });
 
   it('launches Codex test double without shell, sends prompts via stdin, streams output, handles errors & cancellation', async () => {

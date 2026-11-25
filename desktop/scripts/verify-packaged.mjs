@@ -30,6 +30,7 @@ fs.mkdirSync(tmpTargetWs, { recursive: true });
 fs.writeFileSync(path.join(tmpTargetWs, 'README.md'), '# Packaged CI Workspace\n', 'utf8');
 
 const harnessCode = `
+delete process.env.ELECTRON_RUN_AS_NODE;
 const fs = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');

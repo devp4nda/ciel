@@ -110,9 +110,17 @@ export class CodexProfileManager {
     const res = await this.runner('codex', ['login', 'status'], env);
     const combined = `${res.stdout}\n${res.stderr}`.trim();
     const authJsonExists = fs.existsSync(path.join(profile.codexHomeDir, 'auth.json'));
+    const hasPositiveAuth =
+      res.ok &&
+      /logged in|authenticated|chatgpt|api key/i.test(combined) &&
+      !/not logged in|unauthenticated/i.test(combined);
 
-    if (res.ok && !/not logged in|unauthenticated/i.test(combined)) {
-      const hint = combined.split(/\r?\n/)[0]?.slice(0, 80) || 'Signed in via ChatGPT Plus';
+    if (hasPositiveAuth) {
+      const hintLine = combined
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => /logged in|authenticated|chatgpt|api key/i.test(l) && !/not logged in/i.test(l));
+      const hint = hintLine?.slice(0, 80) || 'Signed in via ChatGPT Plus';
       const updated = this.store.updateProfile(profileId, {
         authStatus: 'authenticated',
         accountHint: hint,
