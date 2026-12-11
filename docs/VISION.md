@@ -1,7 +1,7 @@
 # Ciel Product Vision & Roadmap
 
 **Repository:** `https://github.com/devp4nda/ciel`  
-**App Directory:** `C:\Users\USER\.gemini\antigravity\scratch\multi-agent-office`
+**Local Checkout:** `<repo-root>`
 
 ## Core Mission
 
